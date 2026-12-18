@@ -339,7 +339,9 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
     }
     let dyld_meta_size = if chained.is_some() { 2 * LINKEDIT_DATA_CMD_SIZE } else { DYLD_INFO_CMD_SIZE };
     let rpaths_sz = rpaths_size(opts.rpaths)?;
-    let page_zero_size = if opts.header.pagezero_size == Some(0) { 0 } else { segment_command_size(arch, 0)? };
+    // The writer emits __PAGEZERO iff the image base is nonzero (a static
+    // executable's `-image_base` counts even with `-pagezero_size 0`).
+    let page_zero_size = if base == 0 { 0 } else { segment_command_size(arch, 0)? };
     let mode_command_sizes: &[u32] = if dylib {
         &[dyld_meta_size, load_dylibs_size, rpaths_sz, if bundle { 0 } else { id_dylib_size }]
     } else if dynamic_exe {

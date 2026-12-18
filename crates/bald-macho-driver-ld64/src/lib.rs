@@ -268,8 +268,9 @@ pub fn apply(
 
 /// `-image_base`/`-seg1addr`: where a dylib or bundle prefers to load,
 /// rounded up to a page as ld64 rounds it. ld64 drops it, warning, for a
-/// PIE executable and for an image dyld loads through chained fixups;
-/// Bald lays out no executable at a chosen address.
+/// PIE executable and for an image dyld loads through chained fixups.
+/// A static (or `-no_pie`) executable is laid out at the base, as ld64
+/// lays out a kernel image; a PIE executable's base is ignored.
 fn image_base(
     diagnostics: &Diagnostics,
     args: &MachoArgs,
@@ -289,8 +290,6 @@ fn image_base(
         diagnostics.warn(format_args!("Linking with PIE, -image_base will be ignored"));
     } else if chained && !args.static_executable {
         diagnostics.warn(format_args!("prefered load addresses (-seg1addr) are disabled with chained fixups"));
-    } else if executable {
-        bail!("-image_base is not supported by bald for an executable");
     } else {
         let page = arch.map_or(0x4000, Arch::page);
         let aligned = base.checked_next_multiple_of(page).unwrap_or(base);

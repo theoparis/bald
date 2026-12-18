@@ -378,7 +378,9 @@ impl HeaderOptions<'_> {
             - i32::from(self.no_version_command)
             - i32::from(self.no_dysymtab)
             // Only an executable has a __PAGEZERO to drop; a bundle never had one.
-            - i32::from(!mode.is_dylib_like() && self.pagezero_size == Some(0))
+            // It is present whenever the image base is nonzero, even with
+            // an explicit `-pagezero_size 0` paired with `-image_base`.
+            - i32::from(!mode.is_dylib_like() && self.image_base == 0 && self.pagezero_size == Some(0))
     }
 
     /// Whether a later link may patch the image: not when these options
@@ -401,9 +403,15 @@ impl HeaderOptions<'_> {
     }
 
     /// [`Self::base`] for a target arch: 32-bit executables default to a
-    /// one-page `__PAGEZERO` instead of the 64-bit 4 GiB span.
+    /// one-page `__PAGEZERO` instead of the 64-bit 4 GiB span. A static
+    /// executable (or -no_pie) with an explicit `-image_base` lays its
+    /// first segment there instead, with __PAGEZERO spanning up to it.
     pub fn base_for(&self, mode: OutputMode, arch: Arch) -> u64 {
-        if mode.is_dylib_like() { self.image_base } else { self.pagezero_size.unwrap_or_else(|| arch.pagezero_size()) }
+        if mode.is_dylib_like() || self.image_base != 0 {
+            self.image_base
+        } else {
+            self.pagezero_size.unwrap_or_else(|| arch.pagezero_size())
+        }
     }
 }
 
