@@ -146,6 +146,11 @@ fn is_root(object: &MachoObject, section: &MachoSection) -> bool {
     if matches!(section.sect_type(), S_MOD_INIT_FUNC_POINTERS | S_MOD_TERM_FUNC_POINTERS) {
         return true;
     }
+    // Clang -mkernel emits legacy arrays as regular __TEXT sections.
+    // The kernel finds these by name at runtime, so no relocation roots them.
+    if section.segname == "__TEXT" && matches!(section.sectname.as_str(), "__constructor" | "__destructor") {
+        return true;
+    }
     if section.flags & S_ATTR_NO_DEAD_STRIP != 0 || section.in_segment(bald_macho_types::Segment::Ld) {
         return true;
     }
