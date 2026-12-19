@@ -328,6 +328,9 @@ pub struct HeaderOptions<'a> {
     pub pagezero_size: Option<u64>,
     /// `-image_base`: a dylib's or bundle's preferred load address.
     pub image_base: u64,
+    /// `-segaddr`: segments placed at a fixed address, as a kernel's __HIB
+    /// and __TEXT are.
+    pub segaddrs: &'a [(String, u64)],
     /// `-source_version`, packed A.B.C.D.E as 24.10.10.10.10 bits.
     pub source_version: u64,
     pub no_source_version: bool,

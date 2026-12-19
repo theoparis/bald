@@ -89,7 +89,10 @@ fn validate_output_segment_capacity(dylib: bool, data_segments: usize) -> Result
 /// Lay out the output sections and compute the image segment boundaries.
 pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
     let LayoutRequest { output, options: opts, objects, dylibs, out_secs, arch, page, mode } = request;
-    let base = opts.header.base_for(mode, arch);
+    // -segaddr: a fixed address for a segment, as a kernel fixes __HIB and
+    // __TEXT. A __TEXT address is the image base; the others place data.
+    let segaddr = |name: &str| opts.header.segaddrs.iter().rev().find(|(seg, _)| seg == name).map(|(_, addr)| *addr);
+    let base = segaddr("__TEXT").unwrap_or_else(|| opts.header.base_for(mode, arch));
     let dylib = mode.is_dylib_like();
     let bundle = mode.is_bundle();
     let dynamic_exe = mode.is_dynamic_executable();
@@ -239,11 +242,22 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
         names.sort_by_key(|n| seg_rank(n));
         names
     };
-    let data_groups: Vec<Vec<OutputSectionId>> = data_seg_names
+    // A -segaddr'd segment is placed at its address, and the segments are
+    // emitted in address order: the kernel's __HIB sits below __TEXT.
+    let mut data_groups: Vec<(String, Vec<OutputSectionId>)> = data_seg_names
         .iter()
-        .map(|n| order.iter().copied().filter(|&i| &out_secs[i.index()].segname == n).collect())
+        .map(|n| {
+            (
+                n.clone(),
+                order.iter().copied().filter(|&i| &out_secs[i.index()].segname == n).collect::<Vec<_>>(),
+            )
+        })
         .collect();
-    let data_out: Vec<OutputSectionId> = data_groups.iter().flatten().copied().collect();
+    data_groups.sort_by_key(|(n, _)| match segaddr(n) {
+        Some(addr) => (0u8, addr, 0u32),
+        None => (1, 0, seg_rank(n)),
+    });
+    let data_out: Vec<OutputSectionId> = data_groups.iter().flat_map(|(_, group)| group.iter().copied()).collect();
 
     let text_segment_size = segment_command_size(arch, text_out.len())?;
     let install_name = opts.install_name.map(|s| s.to_string()).unwrap_or_else(|| output.display().to_string());
@@ -261,7 +275,7 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
         let size = command_string_size::<24>(dylib.install_name.len(), "dependency name")?;
         checked_command_sum(total, size, "Mach-O dependency load commands exceed u32")
     })?;
-    let data_cmds_size = data_groups.iter().try_fold(0u32, |total, group| {
+    let data_cmds_size = data_groups.iter().try_fold(0u32, |total, (_, group)| {
         checked_command_sum(total, segment_command_size(arch, group.len())?, "Mach-O data-segment commands exceed u32")
     })?;
     let fixed_command_sizes = [
@@ -398,11 +412,20 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
     let text_filesize = text_vmsize; // header+cmds+code all file-backed
 
     // The data segments follow __TEXT, each starting on a page.
-    let data_vmaddr = base.checked_add(text_vmsize).context("Mach-O data-segment address exceeds u64")?;
+    let text_end = base.checked_add(text_vmsize).context("Mach-O data-segment address exceeds u64")?;
     let mut seg_spans: Vec<(u64, u64, u64)> = Vec::new(); // (vmaddr, vmsize, filesz)
-    addr = data_vmaddr;
-    for g in &data_groups {
-        let seg_start = checked_align_up(addr, page, "data-segment address")?;
+    // Unplaced segments follow __TEXT and every fixed one: a -segaddr'd
+    // segment may sit below __TEXT (the kernel's __HIB does), so its end,
+    // not its start, raises the running address.
+    addr = text_end;
+    for (name, g) in &data_groups {
+        // A fixed segment may sit below the running end (the kernel's __HIB
+        // is below __TEXT); it does not pull later segments down with it.
+        let running_end = addr;
+        let seg_start = match segaddr(name) {
+            Some(fixed) => fixed,
+            None => checked_align_up(addr, page, "data-segment address")?,
+        };
         addr = seg_start;
         let mut filesz = 0u64;
         for &i in g {
@@ -422,11 +445,29 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
             addr = end;
         }
         let segment_size = addr.checked_sub(seg_start).context("Mach-O data segment ends before it starts")?;
-        seg_spans.push((seg_start, checked_align_up(segment_size, page, "data-segment size")?, filesz));
+        let span = checked_align_up(segment_size, page, "data-segment size")?;
+        // A -segaddr'd segment is placed where asked, so a neighbour may
+        // run into it; ld64 would just emit overlapping segments, which
+        // nothing can load.
+        if let Some(&(previous_start, previous_size, _)) = seg_spans.last()
+            && previous_start.checked_add(previous_size).is_none_or(|end| end > seg_start)
+        {
+            anyhow::bail!(
+                "segment {name} placed at {seg_start:#x} overlaps the segment before it at {previous_start:#x}"
+            );
+        }
+        seg_spans.push((seg_start, span, filesz));
+        // Lay the next segment after this one, but never below where the
+        // cursor already was: a fixed segment below __TEXT leaves it at
+        // __TEXT's end.
+        addr = running_end.max(seg_start.checked_add(span).context("data-segment end exceeds u64")?);
     }
-    let data_vmsize = seg_spans
+    let data_vmaddr = seg_spans.first().map_or(text_end, |span| span.0);
+    let data_end = seg_spans
         .iter()
-        .try_fold(0u64, |total, span| total.checked_add(span.1).context("Mach-O data-segment sizes exceed u64"))?;
+        .try_fold(data_vmaddr, |end, &(start, size, _)| start.checked_add(size).map(|segment_end| end.max(segment_end)))
+        .context("Mach-O data-segment addresses exceed u64")?;
+    let data_vmsize = data_end.checked_sub(data_vmaddr).context("Mach-O data segment ends before it starts")?;
 
     // File offsets: __TEXT at 0, then each data segment's file content in
     // turn, then __LINKEDIT. Zerofill sections come last in their segment
@@ -442,7 +483,7 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
     let data_fileoff = text_filesize;
     let mut fileoff = data_fileoff;
     let mut data_segs: Vec<SegOut> = Vec::with_capacity(data_groups.len());
-    for ((name, members), &(vmaddr, vmsize, filesz)) in data_seg_names.iter().zip(&data_groups).zip(&seg_spans) {
+    for ((name, members), &(vmaddr, vmsize, filesz)) in data_groups.iter().zip(&seg_spans) {
         for &i in members {
             let i = i.index();
             if out_secs[i].zerofill {

@@ -71,7 +71,7 @@ pub fn ignored(arg: &str, ld64: bool) -> Option<usize> {
         | "-force_symbols_weak_list"
         | "-A"
         | "-Y" => 1,
-        "-move_to_rw_segment" | "-move_to_ro_segment" | "-section_order" | "-segaddr" | "-seg_page_size" => 2,
+        "-move_to_rw_segment" | "-move_to_ro_segment" | "-section_order" | "-seg_page_size" => 2,
         _ => return None,
     })
 }

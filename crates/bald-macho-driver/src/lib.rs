@@ -765,6 +765,7 @@ fn link_inner(
             ),
             pagezero_size,
             image_base: ld64.image_base,
+            segaddrs: &macho_args.segaddr,
             source_version: macho_args.source_version,
             no_source_version: !macho_args
                 .source_version_command
