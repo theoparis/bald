@@ -234,6 +234,8 @@ pub struct MachoArgs {
     pub separate_cstring_literals: bool,
     /// `-image_base` / `-seg1addr`: the preferred load address.
     pub image_base: Option<u64>,
+    /// `-segaddr <segment> <address>`: fix a segment's address.
+    pub segaddr: Vec<(String, u64)>,
     /// `-no_weak_imports`: a weak import is an error.
     pub no_weak_imports: bool,
     /// `-no_inits`: a static initializer is an error.

@@ -201,6 +201,12 @@ pub fn handle<'arg, I: Iterator<Item = &'arg str>>(arg: &str, argv: &mut I, mut 
             }
             state.macho.sectalign.push((seg.to_owned(), sect.to_owned(), n.trailing_zeros()));
         }
+        // -segaddr <segment> <address>: place a segment at a fixed address,
+        // as ld64 does for a kernel's __HIB and __TEXT.
+        "-segaddr" => {
+            let [seg, v] = required_operands::<{ arity::SEGADDR }>(argv, arg)?;
+            state.macho.segaddr.push((seg.to_owned(), hex_size(arg, v)?));
+        }
         // -alias <symbol> <alias>: a second external name for the same
         // address.
         "-alias" => {
