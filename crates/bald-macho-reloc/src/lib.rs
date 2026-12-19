@@ -606,7 +606,15 @@ pub fn apply_relocs_x86_64(
                     .unwrap_or_else(|| s.wrapping_add(implicit));
                 // A 4-byte field takes an unsigned address or a signed 32-bit
                 // constant, such as a negative absolute symbol (as in ld64).
-                if w == FieldWidth::FOUR && v > u64::from(u32::MAX) && i32::try_from(v as i64).is_err() {
+                // A kernel-space address is also accepted: xnu's pre-paging
+                // 32-bit code addresses __HIB by the low half of its virtual
+                // address (its physical address), which ld64 allows and a
+                // plain truncation check would reject.
+                if w == FieldWidth::FOUR
+                    && v > u64::from(u32::MAX)
+                    && i32::try_from(v as i64).is_err()
+                    && !is_kernel_address(v)
+                {
                     bail!(
                         "{}: relocation UNSIGNED at {:#x} is out of range: {v:#x} does not \
                          fit a 32-bit field",
@@ -691,6 +699,14 @@ impl SectionOffset {
     fn apply(self, output_base: u64) -> u64 {
         output_base.wrapping_add(self.0)
     }
+}
+
+/// Whether `value` is a kernel-space address: every bit above the low 32 is
+/// set, as on x86-64's 0xffffff80_xxxxxxxx range. Such an address is meant to
+/// be truncated into a 32-bit field by code that runs before paging is set up.
+fn is_kernel_address(value: u64) -> bool {
+    // x86-64 kernel space starts at 0xffff8000_00000000.
+    value >> 48 == 0xffff
 }
 
 /// The width of an UNSIGNED or SUBTRACTOR field, which holds a 32- or
