@@ -381,6 +381,7 @@ impl HeaderOptions<'_> {
         !self.init_offsets
             && !self.no_pie
             && self.image_base == 0
+            && self.segaddrs.is_empty()
             && !self.export_dynamic
             && self.data_const.is_none()
             && self.deduplicate_strings.is_none()
@@ -397,6 +398,9 @@ impl HeaderOptions<'_> {
     /// [`Self::base`] for a target arch: 32-bit executables default to a
     /// one-page `__PAGEZERO` instead of the 64-bit 4 GiB span.
     pub fn base_for(&self, mode: OutputMode, arch: Arch) -> u64 {
+        if let Some((_, addr)) = self.segaddrs.iter().rev().find(|(segment, _)| segment == "__TEXT") {
+            return *addr;
+        }
         if mode.is_dylib_like() { self.image_base } else { self.pagezero_size.unwrap_or_else(|| arch.pagezero_size()) }
     }
 }

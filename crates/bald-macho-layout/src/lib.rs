@@ -104,7 +104,7 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
     // -segaddr: a fixed address for a segment, as a kernel fixes __HIB and
     // __TEXT. A __TEXT address is the image base; the others place data.
     let segaddr = |name: &str| opts.header.segaddrs.iter().rev().find(|(seg, _)| seg == name).map(|(_, addr)| *addr);
-    let base = segaddr("__TEXT").unwrap_or_else(|| opts.header.base_for(mode, arch));
+    let base = opts.header.base_for(mode, arch);
     let dylib = mode.is_dylib_like();
     let bundle = mode.is_bundle();
     let dynamic_exe = mode.is_dynamic_executable();

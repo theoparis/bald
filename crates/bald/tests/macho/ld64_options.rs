@@ -1805,6 +1805,22 @@ fn no_weak_imports_and_no_inits_refuse_what_they_name() {
     assert!(stderr.contains("static initializer found in"), "{stderr}");
 }
 
+#[test]
+fn text_segaddr_applies_to_header_and_sections() {
+    let Some((t, _, object)) = stub_object("bundle.c", "int exported(void) { return 42; }") else { return };
+    let image = ld64_link_ok(
+        &t,
+        "arm64",
+        "bundle",
+        &[&object],
+        &["-bundle", "-segaddr", "__TEXT", "0xfffffff007304000", "-no_fixup_chains"],
+    );
+    let text = segments(&image).into_iter().find(|segment| segment.name == "__TEXT").unwrap();
+    let code = section(&image, "__text").unwrap();
+    assert_eq!(text.vmaddr, 0xfffffff007304000);
+    assert!(code.address >= text.vmaddr && code.address + code.size <= text.vmaddr + text.vmsize);
+}
+
 /// `-image_base`/`-seg1addr` move a dylib with classic fixups, as ld64
 /// does: its segments, symbols and rebased pointers. ld64 ignores them,
 /// warning, for a PIE executable and with chained fixups.
