@@ -171,6 +171,7 @@ pub fn relocate(
             weak_defs: &no_weak,
             // An image linked -no_pie is not patchable.
             no_pie: false,
+            allow_text_fixups: false,
         },
     )
     .map_err(|error| error.to_string())?;

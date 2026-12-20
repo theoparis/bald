@@ -343,7 +343,7 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
         );
     // arm64e's authenticated pointers exist only as chained fixups, which
     // replace LC_DYLD_INFO_ONLY with two linkedit_data_commands.
-    let chained = mode.dyld().filter(|_| arch.is_64() && (opts.chained_fixups || arm64e));
+    let chained = mode.dyld().filter(|_| !mode.is_kext() && arch.is_64() && (opts.chained_fixups || arm64e));
     // iOS and tvOS 12 dyld predates LC_DYLD_CHAINED_FIXUPS; ld64 gives such
     // arm64e images threaded binds, which bald does not write.
     if chained.is_some() && arm64e && matches!(opts.platform_version, (2 | 3 | 7 | 8, minos, _) if minos < 13 << 16) {

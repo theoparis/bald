@@ -1805,6 +1805,89 @@ fn no_weak_imports_and_no_inits_refuse_what_they_name() {
     assert!(stderr.contains("static initializer found in"), "{stderr}");
 }
 
+#[test]
+fn kext_relocations_preserve_local_slots_and_name_imports() {
+    let Some((t, _, object)) = stub_object(
+        "kext-fixups.c",
+        "int local = 7; int *local_pointer = &local; extern int imported(void); int call(void) { return imported(); }",
+    ) else { return };
+    let image = ld64_link_ok(
+        &t, "arm64", "kext-fixups", &[&object],
+        &["-kext", "-image_base", "0xfffffff007304000", "-undefined", "dynamic_lookup"],
+    );
+    let dysym = load_commands(&image).into_iter().find(|c| c.cmd == 0xb).unwrap().offset;
+    let ext = Le::get_at::<u32>(&image, dysym + 64) as usize;
+    let next = Le::get_at::<u32>(&image, dysym + 68) as usize;
+    let loc = Le::get_at::<u32>(&image, dysym + 72) as usize;
+    let nloc = Le::get_at::<u32>(&image, dysym + 76) as usize;
+    let symbols = symbol_table(&image);
+    let address = |name: &str| symbols.iter().find(|s| s.name == name).unwrap().n_value;
+    let base = segments(&image).iter().map(|s| s.vmaddr).min().unwrap();
+    let slot_address = address("_local_pointer");
+    let data = section(&image, "__data").unwrap();
+    let file = (slot_address - data.address + u64::from(data.file_offset)) as usize;
+    assert_eq!(Le::get_at::<u64>(&image, file), address("_local"));
+    assert!((0..nloc).any(|i| {
+        let at = loc + i * 8;
+        u64::from(Le::get_at::<u32>(&image, at)) + base == slot_address
+            && Le::get_at::<u32>(&image, at + 4) == 3 << 25
+    }));
+    assert!((0..next).any(|i| {
+        let word = Le::get_at::<u32>(&image, ext + i * 8 + 4);
+        word >> 24 == ((3 << 1) | (1 << 3))
+            && symbols[(word & 0xffffff) as usize].name == "_imported"
+    }));
+}
+
+#[test]
+fn kext_rejects_import_pointer_with_addend() {
+    let Some((t, _)) = stub_libsystem() else { return };
+    let object = t.cc_for(
+        "arm64-apple-macos11",
+        "kext-import-addend.s",
+        ".data\n.globl _slot\n_slot: .quad _imported + 8\n",
+    );
+    let error = ld64_link_err(
+        &t, &[&object],
+        &["-kext", "-image_base", "0xfffffff007304000", "-undefined", "dynamic_lookup"],
+    );
+    assert!(error.contains("unsupported authentication, addend, or weak binding"), "{error}");
+}
+
+#[test]
+fn kext_authenticated_local_pointer_keeps_schema_and_linked_target() {
+    let Some((t, _)) = stub_libsystem() else { return };
+    let object = t.cc_for(
+        "arm64e-apple-macos13",
+        "kext-auth.s",
+        ".text\n.globl _target\n_target: ret\n\
+         .data\n.p2align 3\n.globl _slot\n_slot: .quad _target\n",
+    );
+    let mut input = std::fs::read(&object).unwrap();
+    let data = section(&input, "__data").unwrap();
+    assert_eq!(data.nreloc, 1);
+    let relocation = data.reloff as usize;
+    let info = Le::get_at::<u32>(&input, relocation + 4);
+    input[relocation + 4..relocation + 8].copy_from_slice(&((info & 0x0fff_ffff) | (11 << 28)).to_le_bytes());
+    let scheme = (0xbeefu64 << 32) | (1 << 48) | (2 << 49);
+    input[data.file_offset as usize..data.file_offset as usize + 8].copy_from_slice(&scheme.to_le_bytes());
+    std::fs::write(&object, input).unwrap();
+    let image = ld64_link_ok(
+        &t, "arm64e", "kext-auth", &[&object],
+        &["-kext", "-image_base", "0xfffffff007304000"],
+    );
+    let symbols = symbol_table(&image);
+    let address = |name: &str| symbols.iter().find(|s| s.name == name).unwrap().n_value;
+    let data = section(&image, "__data").unwrap();
+    let file = (address("_slot") - data.address + u64::from(data.file_offset)) as usize;
+    assert_eq!(Le::get_at::<u64>(&image, file), (1 << 63) | scheme | (address("_target") & 0xffff_ffff));
+    let dysym = load_commands(&image).into_iter().find(|c| c.cmd == 0xb).unwrap().offset;
+    let loc = Le::get_at::<u32>(&image, dysym + 72) as usize;
+    let nloc = Le::get_at::<u32>(&image, dysym + 76) as usize;
+    let base = segments(&image).iter().map(|s| s.vmaddr).min().unwrap();
+    assert!((0..nloc).any(|i| u64::from(Le::get_at::<u32>(&image, loc + i * 8)) + base == address("_slot")));
+}
+
 /// `-image_base`/`-seg1addr` move a dylib with classic fixups, as ld64
 /// does: its segments, symbols and rebased pointers. ld64 ignores them,
 /// warning, for a PIE executable and with chained fixups.

@@ -334,17 +334,26 @@ fn emit_parts(
     let dylib = mode.is_dylib_like();
     let base = options.commands.header.base_for(mode, arch);
     let DyldBlobs { fixups, binds_to_weak, function_starts, import_symbols, import_ordinals } = dyld;
-    let (rebase, bind, weak_bind, chained_fixups, chained) = match fixups {
-        FixupBlobs::Classic { rebase, bind, weak_bind } => (rebase, bind, weak_bind, Vec::new(), false),
-        FixupBlobs::Chained(bytes) => (Vec::new(), Vec::new(), Vec::new(), bytes, true),
+    let (rebase, bind, weak_bind, chained_fixups, chained, kext_fixups) = match fixups {
+        FixupBlobs::Classic { rebase, bind, weak_bind } => (rebase, bind, weak_bind, Vec::new(), false, None),
+        FixupBlobs::Chained(bytes) => (Vec::new(), Vec::new(), Vec::new(), bytes, true, None),
+        FixupBlobs::Kext(fixups) => {
+            let mut local = Vec::with_capacity(fixups.locals.len() * 8);
+            for &(address, _, _) in &fixups.locals {
+                local.extend_from_slice(&address.to_le_bytes());
+                local.extend_from_slice(&(3u32 << 25).to_le_bytes());
+            }
+            let external = vec![0; fixups.externals.len() * 8];
+            (local, external, Vec::new(), Vec::new(), false, Some(fixups))
+        }
     };
     let function_starts = if options.commands.header.no_function_starts { Vec::new() } else { function_starts };
     // A non-PIE executable is loaded where it was linked: nothing to rebase.
-    let rebase = if options.commands.header.no_pie { Vec::new() } else { rebase };
+    let rebase = if options.commands.header.no_pie && kext_fixups.is_none() { Vec::new() } else { rebase };
     // An incremental image keeps room for patches' fixups, exports and
     // function starts to grow in place (`incremental_room`).
     let room = |bytes: &Vec<u8>| bald_macho_linkedit::incremental_room(bytes.len(), 0);
-    let (rebase, export, chained_fixups, function_starts) = if options.commands.header.incremental {
+    let (rebase, export, chained_fixups, function_starts) = if options.commands.header.incremental && kext_fixups.is_none() {
         let (rebase_room, export_room) = (room(&rebase), room(&export));
         let (chained_room, starts_room) = (room(&chained_fixups), room(&function_starts));
         (
@@ -359,8 +368,9 @@ fn emit_parts(
     // Given the output, the link-edit data before the symbol table is
     // written, and its pages hashed, while the table is built: it is final.
     let page_size = 1usize << bald_macho_types::CS_PAGE_SIZE_LOG2;
-    let early_file =
-        early_file.filter(|_| u64::try_from(image_len) == Ok(linkedit_fileoff) && image_len.is_multiple_of(page_size));
+    let early_file = early_file.filter(|_| {
+        kext_fixups.is_none() && u64::try_from(image_len) == Ok(linkedit_fileoff) && image_len.is_multiple_of(page_size)
+    });
     let data_in_code = if options.commands.header.no_data_in_code {
         Vec::new()
     } else {
@@ -434,6 +444,18 @@ fn emit_parts(
             },
         );
         let BuiltSymtab { nlists, strtab, import_index, nlocal, ndef } = symtab?;
+        let mut external_relocations = bind.clone();
+        if let Some(fixups) = &kext_fixups {
+            for (record, (address, name)) in external_relocations.chunks_exact_mut(8).zip(&fixups.externals) {
+                let name_id = names.find(name).context("kext relocation symbol is not interned")?;
+                let index = import_index.get(&name_id).context("kext relocation symbol is missing from output")?.raw();
+                if index > 0x00ff_ffff {
+                    anyhow::bail!("kext relocation symbol index exceeds 24 bits");
+                }
+                record[..4].copy_from_slice(&address.to_le_bytes());
+                record[4..].copy_from_slice(&(index | (3 << 25) | (1 << 27)).to_le_bytes());
+            }
+        }
         let map = options.map.then(|| {
             render_map(&MapInputs {
                 output,
@@ -557,7 +579,7 @@ fn emit_parts(
             if arch.is_64() { bytemuck::cast_slice(&nlists) } else { bytemuck::cast_slice(&narrow_symbols) };
         let indirect_bytes: &[u8] = bytemuck::cast_slice(&indirect);
         let payload =
-            LinkeditPayload { symtab: symbol_bytes, indirect: indirect_bytes, strtab: &strtab, ..before_symtab };
+            LinkeditPayload { bind: &external_relocations, symtab: symbol_bytes, indirect: indirect_bytes, strtab: &strtab, ..before_symtab };
         let mut layout = LinkeditLayout::new(linkedit_fileoff, &payload, signature_path, signed)?;
         if options.commands.header.incremental {
             let strings_at = layout.strtab + bald_macho_linkedit::incremental_strings_room(payload.symtab.len());

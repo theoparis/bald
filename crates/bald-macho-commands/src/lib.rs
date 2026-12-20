@@ -189,7 +189,7 @@ pub fn write_header_and_commands(
     let mut offset = header_size;
     write_segment_commands(out, &mut offset, header, segments, out_secs, text_out)?;
     write_dyld_commands(out, &mut offset, header, linkedit);
-    write_symbol_commands(out, &mut offset, linkedit, header.options.no_dysymtab);
+    write_symbol_commands(out, &mut offset, linkedit, header.options.no_dysymtab, header.mode.is_kext());
     if let Some(address) = segments.init_routine {
         // dyld adds the image slide and runs this before source constructors.
         // Unlike a pointer section, this needs no writable page or rebase.
@@ -485,10 +485,10 @@ fn write_dyld_commands(out: &mut [u8], offset: &mut usize, header: &CommandHeade
     let command = DyldInfoCommand {
         cmd: LC_DYLD_INFO_ONLY,
         cmdsize: DYLD_INFO_CMD_SIZE,
-        rebase_off: present(linkedit.rebase.offset, linkedit.rebase.size),
-        rebase_size: linkedit.rebase.size,
-        bind_off: present(linkedit.bind.offset, linkedit.bind.size),
-        bind_size: linkedit.bind.size,
+        rebase_off: if header.mode.is_kext() { 0 } else { present(linkedit.rebase.offset, linkedit.rebase.size) },
+        rebase_size: if header.mode.is_kext() { 0 } else { linkedit.rebase.size },
+        bind_off: if header.mode.is_kext() { 0 } else { present(linkedit.bind.offset, linkedit.bind.size) },
+        bind_size: if header.mode.is_kext() { 0 } else { linkedit.bind.size },
         weak_bind_off: present(linkedit.weak_bind.offset, linkedit.weak_bind.size),
         weak_bind_size: linkedit.weak_bind.size,
         lazy_bind_off: 0,
@@ -499,7 +499,7 @@ fn write_dyld_commands(out: &mut [u8], offset: &mut usize, header: &CommandHeade
     put(out, offset, bytemuck::bytes_of(&command));
 }
 
-fn write_symbol_commands(out: &mut [u8], offset: &mut usize, linkedit: &CommandLinkedit, no_dysymtab: bool) {
+fn write_symbol_commands(out: &mut [u8], offset: &mut usize, linkedit: &CommandLinkedit, no_dysymtab: bool, relocations: bool) {
     let symtab = SymtabCommand {
         cmd: LC_SYMTAB,
         cmdsize: SYMTAB_CMD_SIZE,
@@ -529,10 +529,10 @@ fn write_symbol_commands(out: &mut [u8], offset: &mut usize, linkedit: &CommandL
         nextrefsyms: 0,
         indirectsymoff: present(linkedit.indirect_off, linkedit.nindirect),
         nindirectsyms: linkedit.nindirect,
-        extreloff: 0,
-        nextrel: 0,
-        locreloff: 0,
-        nlocrel: 0,
+        extreloff: if relocations { present(linkedit.bind.offset, linkedit.bind.size) } else { 0 },
+        nextrel: if relocations { linkedit.bind.size / 8 } else { 0 },
+        locreloff: if relocations { present(linkedit.rebase.offset, linkedit.rebase.size) } else { 0 },
+        nlocrel: if relocations { linkedit.rebase.size / 8 } else { 0 },
     };
     put(out, offset, bytemuck::bytes_of(&dysymtab));
 }
