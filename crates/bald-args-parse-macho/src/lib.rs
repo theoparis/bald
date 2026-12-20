@@ -279,6 +279,7 @@ pub fn handle<'arg, I: Iterator<Item = &'arg str>>(arg: &str, argv: &mut I, mut 
         "-order_file" => state.common.orders.macho_order(next(arg)?),
         "-no_fixup_chains" => state.macho.fixup_chains = Some(false),
         "-fixup_chains" => state.macho.fixup_chains = Some(true),
+        "-threaded_starts_section" => state.macho.threaded_starts_section = true,
         "-ignore_optimization_hints" => state.macho.ignore_optimization_hints = true,
         "-rpath" | "--rpath" => state.common.args.rpath.push(next(arg)?.to_string()),
         // One name at a time, the same lists as the `_list` files.

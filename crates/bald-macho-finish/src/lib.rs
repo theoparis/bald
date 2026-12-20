@@ -49,6 +49,48 @@ pub struct FinishDynamic<'a> {
     pub reexport_ordinals: Option<&'a FxHashMap<NameId, DylibOrdinal>>,
 }
 
+fn write_threaded_starts(
+    output: &mut [u8],
+    sections: &[bald_macho_core::OutSec],
+    base: u64,
+    fixups: &bald_macho_finish_dyld::KextFixups,
+) -> Result<()> {
+    use anyhow::Context;
+    use bald_macho_chain_encoding::{Fixup, FixupKind, encode_threaded_starts};
+
+    anyhow::ensure!(fixups.externals.is_empty(), "threaded kernel fixups cannot contain imports");
+    let section = sections.iter().find(|section| section.segname == "__TEXT" && section.sectname == "__thread_starts")
+        .context("missing synthetic __TEXT,__thread_starts")?;
+    let start = usize::try_from(section.offset)?;
+    let end = start.checked_add(usize::try_from(section.extent.allocated())?)
+        .context("threaded starts section overflows")?;
+    anyhow::ensure!(end <= output.len(), "threaded starts section is outside output");
+    let mut locations = fixups.locals.clone();
+    locations.sort_unstable_by_key(|&(offset, _, _)| offset);
+    let mut entries = Vec::with_capacity(locations.len());
+    for &(offset, file, auth) in &locations {
+        let file = usize::try_from(file)?;
+        let bytes = output.get(file..file.checked_add(8).context("threaded fixup offset overflows")?)
+            .context("threaded fixup is outside output")?;
+        let address = u64::from_le_bytes(bytes.try_into()?);
+        entries.push(Fixup {
+            offset: u64::from(offset),
+            kind: FixupKind::Rebase { target: address.wrapping_sub(base) },
+            auth,
+        });
+    }
+    let (starts, words) = encode_threaded_starts(&mut entries, base).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(starts.len() <= end - start, "threaded starts reservation is too small");
+    output[start..end].fill(0xff);
+    output[start..start + starts.len()].copy_from_slice(&starts);
+    for ((offset, word), &(location, file, _)) in words.into_iter().zip(&locations) {
+        debug_assert_eq!(offset, u64::from(location));
+        let file = usize::try_from(file)?;
+        output[file..file + 8].copy_from_slice(&word.to_le_bytes());
+    }
+    Ok(())
+}
+
 /// Resolve weakness before flat lookup replaces the chosen provider's ordinal.
 pub fn imported_weak_definitions(
     dylibs: &[MachoDylib],
@@ -214,6 +256,7 @@ pub fn finish(par: &bald_par::Par, input: FinishInput<'_>) -> Result<EmitOutput>
                                 arch: config.arch,
                                 no_pie: link.options.commands.header.no_pie,
                                 static_pie: link.options.commands.header.static_pie,
+                                threaded_starts: link.options.commands.header.threaded_starts_section,
                             },
                         },
                     )
@@ -222,6 +265,9 @@ pub fn finish(par: &bald_par::Par, input: FinishInput<'_>) -> Result<EmitOutput>
             written?;
             phase("macho-relocate");
             let dyld = plan?.apply(par, &mut image.output)?;
+            if let bald_macho_finish_dyld::FixupBlobs::Threaded(fixups) = &dyld.fixups {
+                write_threaded_starts(&mut image.output, &image.out_secs, base, fixups)?;
+            }
             phase("macho-blobs");
             Ok(dyld)
         })()

@@ -246,6 +246,54 @@ pub fn pack_arm64e(kind: PreparedFixupKind, auth: Option<Auth>, next: Stride<tru
     })
 }
 
+/// Encode the old firmware-style chains consumed by XNU's
+/// `rebase_threaded_starts`. Fixup offsets and targets are relative to the
+/// Mach header. Words are paired with runtime offsets for file mapping.
+pub fn encode_threaded_starts(
+    fixups: &mut [Fixup],
+    base: u64,
+) -> DiagnosticResult<(Vec<u8>, Vec<(u64, u64)>)> {
+    fixups.sort_unstable_by_key(|fixup| fixup.offset);
+    let mut starts = vec![0u8; 4]; // four-byte stride
+    let mut words = Vec::with_capacity(fixups.len());
+    for (index, fixup) in fixups.iter().enumerate() {
+        if fixup.offset & 3 != 0 {
+            return Err(unsupported(format!("threaded rebase at {:#x} is not four-byte aligned", fixup.offset)));
+        }
+        if index > 0 && fixup.offset - fixups[index - 1].offset < 8 {
+            return Err(unsupported(format!("overlapping threaded rebases at {:#x}", fixup.offset)));
+        }
+        if index == 0 || fixup.offset - fixups[index - 1].offset > 0x7ff * 4 {
+            let start = u32::try_from(fixup.offset)
+                .map_err(|_| unsupported(format!("threaded chain start {:#x} exceeds 32 bits", fixup.offset)))?;
+            if start == u32::MAX {
+                return Err(unsupported("threaded chain start conflicts with the terminator"));
+            }
+            starts.extend_from_slice(&start.to_le_bytes());
+        }
+        let next = fixups.get(index + 1).map_or(0, |next| {
+            let distance = next.offset - fixup.offset;
+            if distance <= 0x7ff * 4 { distance / 4 } else { 0 }
+        });
+        let FixupKind::Rebase { target } = fixup.kind else {
+            return Err(unsupported("threaded kernel chains cannot contain binds"));
+        };
+        let word = if let Some(auth) = fixup.auth {
+            pack_arm64e(PreparedFixupKind::Rebase { target }, Some(auth), Stride::checked(next).unwrap())?
+        } else {
+            let address = base.wrapping_add(target);
+            let low = address & ((1u64 << 43) - 1);
+            let extended = (((low << 21) as i64 >> 21) as u64) & 0x00ff_ffff_ffff_ffff;
+            if address & 0x00ff_ffff_ffff_ffff != extended {
+                return Err(unsupported(format!("threaded rebase address {address:#x} cannot be represented")));
+            }
+            low | ((address >> 56) << 43) | (next << 51)
+        };
+        words.push((fixup.offset, word));
+    }
+    Ok((starts, words))
+}
+
 /// An authenticated arm64e slot's upper half: discriminator, address
 /// diversity, key, and the `auth` bit.
 fn auth_bits(au: Auth) -> u64 {

@@ -52,7 +52,6 @@ pub fn ignored(arg: &str, ld64: bool) -> Option<usize> {
         | "-pause"
         | "-simulator_support"
         | "-snapshot_dir"
-        | "-threaded_starts_section"
         | "-verbose_optimization_hints"
         | "-new_linker"
         | "-b"

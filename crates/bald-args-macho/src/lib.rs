@@ -117,6 +117,8 @@ pub struct MachoArgs {
     /// `-fixup_chains` / `-no_fixup_chains`, when given; otherwise the
     /// deployment target decides.
     pub fixup_chains: Option<bool>,
+    /// Emit firmware-style kernel rebase chains in __TEXT,__thread_starts.
+    pub threaded_starts_section: bool,
     pub preload: bool,
     /// The `-O<n>` level; ld64 deduplicates from 1.
     pub optimize: u8,

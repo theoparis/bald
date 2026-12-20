@@ -56,6 +56,7 @@ pub struct DyldMode {
     /// rebased; binds still apply.
     pub no_pie: bool,
     pub static_pie: bool,
+    pub threaded_starts: bool,
 }
 
 pub struct DyldInput<'a> {
@@ -71,6 +72,7 @@ pub enum FixupBlobs<C> {
     Classic { rebase: Vec<u8>, bind: Vec<u8>, weak_bind: Vec<u8> },
     Chained(C),
     Kext(KextFixups),
+    Threaded(KextFixups),
 }
 
 /// Kext relocation sites are offsets from the first segment, with import
@@ -99,6 +101,7 @@ impl DyldPlan<'_> {
         let fixups = match fixups {
             FixupBlobs::Classic { rebase, bind, weak_bind } => FixupBlobs::Classic { rebase, bind, weak_bind },
             FixupBlobs::Chained(input) => FixupBlobs::Chained(build_chained(par, output, input?)?),
+            FixupBlobs::Threaded(fixups) => FixupBlobs::Threaded(fixups),
             FixupBlobs::Kext(fixups) => {
                 for &(_, file_offset, auth) in &fixups.locals {
                     if let Some(auth) = auth {
@@ -152,7 +155,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
                 tlvp_addr,
                 personalities,
             },
-        mode: DyldMode { output: output_mode, arch, platform_version, no_pie, static_pie },
+        mode: DyldMode { output: output_mode, arch, platform_version, no_pie, static_pie, threaded_starts },
     } = input;
     let chained = layout.chained.is_some() && !output_mode.is_kext();
     let data_segments = &layout.data_segs;
@@ -371,7 +374,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
         };
         let mut locals = Vec::with_capacity(all_rebases.len());
         for rebase in all_rebases {
-            if static_pie && rebase.auth.is_some() {
+            if static_pie && !threaded_starts && rebase.auth.is_some() {
                 anyhow::bail!("authenticated local relocations need threaded starts in a static PIE");
             }
             let (address, file) = location(rebase.seg, rebase.seg_off)?;
@@ -388,7 +391,8 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
             let (address, _) = location(bind.seg, bind.seg_off)?;
             externals.push((address, bind.name));
         }
-        FixupBlobs::Kext(KextFixups { base, locals, externals })
+        let fixups = KextFixups { base, locals, externals };
+        if static_pie && threaded_starts { FixupBlobs::Threaded(fixups) } else { FixupBlobs::Kext(fixups) }
     } else if chained {
         FixupBlobs::Chained(plan_chained(par, all_binds, all_rebases, layout, text_segment, base).map(|planned| {
             ChainedInput {

@@ -337,6 +337,7 @@ fn emit_parts(
     let (rebase, bind, weak_bind, chained_fixups, chained, kext_fixups) = match fixups {
         FixupBlobs::Classic { rebase, bind, weak_bind } => (rebase, bind, weak_bind, Vec::new(), false, None),
         FixupBlobs::Chained(bytes) => (Vec::new(), Vec::new(), Vec::new(), bytes, true, None),
+        FixupBlobs::Threaded(_) => (Vec::new(), Vec::new(), Vec::new(), Vec::new(), false, None),
         FixupBlobs::Kext(fixups) => {
             let mut local = Vec::with_capacity(fixups.locals.len() * 8);
             for &(address, _, _) in &fixups.locals {

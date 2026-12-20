@@ -375,6 +375,44 @@ pub fn link<'link>(
     } else {
         Vec::new()
     };
+    if args.threaded_starts_section {
+        anyhow::ensure!(arch == Arch::Arm64, "-threaded_starts_section requires arm64 or arm64e");
+        anyhow::ensure!(
+            !out_secs.iter().any(|section| section.segname == "__TEXT" && section.sectname == "__thread_starts"),
+            "input __TEXT,__thread_starts conflicts with the synthetic section"
+        );
+        anyhow::ensure!(
+            opts.header.section_renames.iter().rev()
+                .find(|[segment, name, _, _]| segment == "__TEXT" && name == "__thread_starts")
+                .is_none_or(|[_, _, segment, name]| segment == "__TEXT" && name == "__thread_starts"),
+            "cannot rename synthetic __TEXT,__thread_starts"
+        );
+        // Every input relocation and every linker-created pointer can start at
+        // most one chain. Reserve before layout; unused entries are terminators.
+        let relocations = objects.iter().flat_map(|object| &object.sections)
+            .try_fold(0usize, |sum, section| sum.checked_add(section.relocs.len()))
+            .ok_or_else(|| anyhow::anyhow!("threaded starts reservation overflow"))?;
+        let count = relocations.checked_add(local_got.names().len())
+            .and_then(|count| count.checked_add(tlvp.names().len()))
+            .and_then(|count| count.checked_add(got_names.len()))
+            .and_then(|count| count.checked_add(1))
+            .ok_or_else(|| anyhow::anyhow!("threaded starts reservation overflow"))?;
+        let size = u64::try_from(count)?.checked_mul(4)
+            .ok_or_else(|| anyhow::anyhow!("threaded starts reservation overflow"))?;
+        out_secs.push(bald_macho_core::OutSec {
+            segname: "__TEXT".into(),
+            sectname: "__thread_starts".into(),
+            flags: 0,
+            align_pow2: 2,
+            extent: size.into(),
+            addr: 0,
+            offset: 0,
+            zerofill: false,
+            reserved1: 0,
+            reserved2: 0,
+            parts: Vec::new(),
+        });
+    }
     let mut synthetic = bald_macho_link_synthetics::add(SyntheticRequest {
         thumb_tails,
         sectcreate: opts.sectcreate,

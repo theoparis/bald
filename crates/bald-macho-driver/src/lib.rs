@@ -73,6 +73,8 @@ fn validate_output_options(request: &LinkRequest<'_, '_>) -> bald_error_core::Re
         Some("-dyld_env can only be used when creating executable output with dyld")
     } else if args.fixup_chains == Some(true) && (relocatable || static_output) {
         Some("-fixup_chains requires a dynamic final linked image")
+    } else if args.threaded_starts_section && !(static_output && args.pie) {
+        Some("-threaded_starts_section requires -static -pie")
     } else if relocatable && args.dead_strip {
         Some("-r and -dead_strip cannot be used together")
     } else if relocatable && args.client_name.is_some() {
@@ -780,10 +782,11 @@ fn link_inner(
                 .source_version_command
                 .unwrap_or_else(|| bald_macho_core::source_version_by_default(macho_args.platform.version)),
             no_version_command: static_output && !macho_args.version_load_command,
-            no_dysymtab: static_output && !macho_args.pie,
+            no_dysymtab: static_output && (!macho_args.pie || macho_args.threaded_starts_section),
             incremental,
             no_pie: ld64.no_pie,
             static_pie: static_output && macho_args.pie,
+            threaded_starts_section: macho_args.threaded_starts_section,
             init_offsets: macho_args.init_offsets,
             no_data_in_code: macho_args.no_data_in_code.unwrap_or(static_output),
             string_commands: ld64.string_commands,

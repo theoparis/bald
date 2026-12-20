@@ -705,8 +705,8 @@ fn executable_without_dylibs_needs_static() {
     t.link_ok(&[&object], &["-arch", "arm64", "-static", "-e", "_main"]);
 }
 
-/// A static PIE retains local pointer rebases in the traditional local
-/// relocation table.
+/// A static PIE must retain a local pointer rebase, in either the traditional
+/// local relocation table or the firmware chain consumed by XNU.
 #[test]
 fn static_pie_preserves_pointer_rebases() {
     let Some(t) = Md::with_tools_quiet() else { return };
@@ -721,9 +721,84 @@ fn static_pie_preserves_pointer_rebases() {
     let dysymtab = load_commands(&bytes).into_iter().find(|command| command.cmd == 0xb).unwrap();
     assert_ne!(Le::get_at::<u32>(&bytes, dysymtab.offset + 76), 0, "missing local relocation");
 
+    let threaded = t.link_to_ok("threaded-pie", &[&object], &[&flags[..], &["-threaded_starts_section"]].concat());
+    let bytes = std::fs::read(&threaded).unwrap();
+    let text = segments(&bytes).into_iter().find(|segment| segment.name == "__TEXT").unwrap();
+    let starts = section(&bytes, "__thread_starts").unwrap();
+    assert_eq!(starts.segment, "__TEXT");
+    assert_eq!(section(&bytes, "__text").unwrap().segment, "__TEXT_EXEC");
+    assert_eq!(section(&bytes, "__data").unwrap().segment, "__KDATA");
+    let start = starts.file_offset as usize;
+    assert_eq!(Le::get_at::<u32>(&bytes, start), 0);
+    let pointer = sym_addr(&threaded, "_pointer");
+    let target = sym_addr(&threaded, "_value");
+    let mut found = false;
+    for index in 1..starts.size as usize / 4 {
+        let offset = Le::get_at::<u32>(&bytes, start + index * 4);
+        if offset == u32::MAX { break; }
+        let mut address = text.vmaddr + u64::from(offset);
+        loop {
+            let word = u64::from_le_bytes(bald_test_support_macho::image::read_at_vmaddr(&bytes, address, 8).unwrap().try_into().unwrap());
+            if address == pointer {
+                let low = word & ((1u64 << 43) - 1);
+                let decoded = ((word & (0xff << 43)) << 13)
+                    | ((((low << 21) as i64 >> 21) as u64) & 0x00ff_ffff_ffff_ffff);
+                assert_eq!(decoded, target);
+                found = true;
+            }
+            let delta = (word >> 51) & 0x7ff;
+            if delta == 0 { break; }
+            address += delta * 4;
+        }
+    }
+    assert!(found, "pointer not present in the threaded rebase chains");
+
     let (_, explicit_incremental) = t.link(&[&object], &[&flags[..], &["--incremental"]].concat());
     assert!(!explicit_incremental.status.success());
     assert!(String::from_utf8_lossy(&explicit_incremental.stderr).contains("incremental Mach-O static PIE"));
+}
+
+#[test]
+fn threaded_starts_requires_static_pie() {
+    let Some(t) = Md::with_tools_quiet() else { return };
+    let object = t.cc("plain.c", "int main(void) { return 0; }");
+    let (_, result) = t.link(&[&object], &["-arch", "arm64", "-e", "_main", "-static", "-threaded_starts_section"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("requires -static -pie"));
+}
+
+#[test]
+fn static_threaded_pie_preserves_authenticated_pointer() {
+    let Some(t) = Md::with_tools_quiet() else { return };
+    let object = t.cc_for(
+        "arm64e-apple-macos13",
+        "kernel-auth.s",
+        ".text\n.globl _main, _target\n_main: ret\n_target: ret\n.data\n.p2align 3\n.globl _pointer\n_pointer: .quad _target\n",
+    );
+    // Some cross assemblers do not emit authentication for @AUTH. Set the
+    // documented relocation and signing payload explicitly.
+    let mut input = std::fs::read(&object).unwrap();
+    let data = section(&input, "__data").unwrap();
+    assert_eq!(data.nreloc, 1);
+    let reloc = data.reloff as usize + 4;
+    let info = Le::get_at::<u32>(&input, reloc);
+    input[reloc..reloc + 4].copy_from_slice(&((info & 0x0fff_ffff) | (11 << 28)).to_le_bytes());
+    let scheme = (0xbeefu64 << 32) | (1 << 48) | (2 << 49);
+    input[data.file_offset as usize..data.file_offset as usize + 8].copy_from_slice(&scheme.to_le_bytes());
+    std::fs::write(&object, input).unwrap();
+    let image = t.link_to_ok(
+        "authenticated-kernel",
+        &[&object],
+        &["-arch", "arm64e", "-e", "_main", "-static", "-pie", "-pagezero_size", "0", "-threaded_starts_section"],
+    );
+    let bytes = std::fs::read(&image).unwrap();
+    let base = segments(&bytes).into_iter().find(|segment| segment.name == "__TEXT").unwrap().vmaddr;
+    let pointer = sym_addr(&image, "_pointer");
+    let target = sym_addr(&image, "_target");
+    let word = u64::from_le_bytes(bald_test_support_macho::image::read_at_vmaddr(&bytes, pointer, 8).unwrap().try_into().unwrap());
+    assert_eq!(word >> 63, 1);
+    assert_eq!((word >> 32) & 0x7ffff, scheme >> 32);
+    assert_eq!(word & 0xffff_ffff, target - base);
 }
 
 /// Chained fixups from macOS 12 on arm64 and 13 on x86_64, as Apple `ld`

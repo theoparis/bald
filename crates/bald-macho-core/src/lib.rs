@@ -341,6 +341,8 @@ pub struct HeaderOptions<'a> {
     pub no_pie: bool,
     /// Static executable with loader-applied rebases.
     pub static_pie: bool,
+    /// Firmware-style rebases in __TEXT,__thread_starts.
+    pub threaded_starts_section: bool,
     /// Initializer tables contain header-relative 32-bit offsets.
     pub init_offsets: bool,
     /// `-no_data_in_code_info`: no LC_DATA_IN_CODE.
