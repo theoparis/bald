@@ -55,6 +55,7 @@ pub struct DyldMode {
     /// `-no_pie`: the image loads where it was linked, so nothing is
     /// rebased; binds still apply.
     pub no_pie: bool,
+    pub pagezero_present: bool,
 }
 
 pub struct DyldInput<'a> {
@@ -122,7 +123,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
                 tlvp_addr,
                 personalities,
             },
-        mode: DyldMode { output: output_mode, arch, platform_version, no_pie },
+        mode: DyldMode { output: output_mode, arch, platform_version, no_pie, pagezero_present },
     } = input;
     let chained = layout.chained.is_some();
     let data_segments = &layout.data_segs;
@@ -136,7 +137,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
         |address: u64| signed_slots.contains(&address).then_some(bald_macho_chain_encoding::Auth::FUNCTION_SLOT);
     let dylib = output_mode.is_dylib_like();
 
-    let text_segment = OutputSegmentId::from_usize_unchecked(if dylib || base == 0 { 0 } else { 1 });
+    let text_segment = OutputSegmentId::from_usize_unchecked(if dylib || !pagezero_present { 0 } else { 1 });
     // dyld makes only SG_READ_ONLY segments writable while it applies
     // fixups; `-segprot` may map another read-only.
     let segment_of = |address: u64| -> Result<(OutputSegmentId, u64)> {

@@ -392,7 +392,7 @@ fn write_segment_commands(
             .map_or(default, |(_, max, init)| (*max, *init))
     };
     let page_zero_size = header.options.base_for(header.mode, header.arch);
-    if !header.mode.is_dylib_like() && page_zero_size > 0 {
+    if !header.mode.is_dylib_like() && page_zero_size > 0 && header.options.pagezero_size != Some(0) {
         let page_zero = SegmentCommand64 {
             cmd: LC_SEGMENT_64,
             cmdsize: 72,

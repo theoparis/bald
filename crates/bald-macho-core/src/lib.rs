@@ -369,9 +369,7 @@ impl HeaderOptions<'_> {
             - i32::from(self.no_version_command)
             - i32::from(self.no_dysymtab)
             // Only an executable has a __PAGEZERO to drop; a bundle never had one.
-            // It is present whenever the image base is nonzero, even with
-            // an explicit `-pagezero_size 0` paired with `-image_base`.
-            - i32::from(!mode.is_dylib_like() && self.image_base == 0 && self.pagezero_size == Some(0))
+            - i32::from(!mode.is_dylib_like() && (self.base(mode) == 0 || self.pagezero_size == Some(0)))
     }
 
     /// Whether a later link may patch the image: not when these options

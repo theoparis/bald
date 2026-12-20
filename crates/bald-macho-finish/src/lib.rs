@@ -213,6 +213,9 @@ pub fn finish(par: &bald_par::Par, input: FinishInput<'_>) -> Result<EmitOutput>
                                 platform_version: link.options.commands.platform_version,
                                 arch: config.arch,
                                 no_pie: link.options.commands.header.no_pie,
+                                pagezero_present: !config.mode.is_dylib_like()
+                                    && base != 0
+                                    && link.options.commands.header.pagezero_size != Some(0),
                             },
                         },
                     )
