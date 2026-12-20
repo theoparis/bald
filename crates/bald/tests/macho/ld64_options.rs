@@ -1806,6 +1806,29 @@ fn no_weak_imports_and_no_inits_refuse_what_they_name() {
 }
 
 #[test]
+fn segment_order_and_segalign_place_segments_around_fixed_addresses() {
+    let Some((t, _, object)) = stub_object(
+        "order.c",
+        "__attribute__((section(\"__A,__a\"))) int a = 1;\n\
+         __attribute__((section(\"__B,__b\"))) int b = 2;\n\
+         __attribute__((section(\"__C,__c\"))) int c = 3;",
+    ) else { return };
+    let image = ld64_link_ok(
+        &t, "arm64", "ordered", &[&object],
+        &["-bundle", "-no_fixup_chains", "-segalign", "0x1000",
+          "-segment_order", "__TEXT:__C:__B:__A:__LINKEDIT",
+          "-segaddr", "__B", "0x100008000"],
+    );
+    let segments = segments(&image);
+    let addr = |name: &str| segments.iter().find(|s| s.name == name).unwrap().vmaddr;
+    assert_eq!(addr("__B"), 0x100008000);
+    assert_eq!(segments.iter().find(|s| s.name == "__TEXT").unwrap().vmsize, 0x1000);
+    assert_eq!(addr("__C"), addr("__TEXT") + 0x1000);
+    assert!(addr("__TEXT") < addr("__C") && addr("__C") < addr("__B") && addr("__B") < addr("__A"));
+    assert!(segments.iter().filter(|s| ["__C", "__B", "__A"].contains(&s.name.as_str())).all(|s| s.vmaddr % 0x1000 == 0));
+}
+
+#[test]
 fn text_segaddr_applies_to_header_and_sections() {
     let Some((t, _, object)) = stub_object("bundle.c", "int exported(void) { return 42; }") else { return };
     let image = ld64_link_ok(

@@ -322,6 +322,9 @@ pub struct HeaderOptions<'a> {
     /// `-segaddr`: segments placed at a fixed address, as a kernel's __HIB
     /// and __TEXT are.
     pub segaddrs: &'a [(String, u64)],
+    /// Explicit segment order and segment alignment.
+    pub segment_order: &'a [String],
+    pub segalign: Option<u64>,
     /// `-source_version`, packed A.B.C.D.E as 24.10.10.10.10 bits.
     pub source_version: u64,
     pub no_source_version: bool,
@@ -382,6 +385,8 @@ impl HeaderOptions<'_> {
             && !self.no_pie
             && self.image_base == 0
             && self.segaddrs.is_empty()
+            && self.segment_order.is_empty()
+            && self.segalign.is_none()
             && !self.export_dynamic
             && self.data_const.is_none()
             && self.deduplicate_strings.is_none()

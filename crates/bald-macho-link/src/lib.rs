@@ -141,7 +141,7 @@ pub fn link<'link>(
         hidden_weak,
         symbol_order,
     } = prepare(par, opts, &explicit_alias_roots, objects, dylibs, dylib_uses, phase)?;
-    let (page, stub_size) = (arch.page(), arch.stub_size());
+    let (page, stub_size) = (opts.header.segalign.unwrap_or_else(|| arch.page()), arch.stub_size());
     if let Some(live) = &live {
         aliases.retain(|(_, alias)| names.find(alias.as_bytes()).is_none_or(|name| live.name_is_referenced(name)));
     }

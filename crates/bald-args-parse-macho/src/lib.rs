@@ -201,6 +201,25 @@ pub fn handle<'arg, I: Iterator<Item = &'arg str>>(arg: &str, argv: &mut I, mut 
             }
             state.macho.sectalign.push((seg.to_owned(), sect.to_owned(), n.trailing_zeros()));
         }
+        "-segment_order" => {
+            let value = next(arg)?;
+            let mut names = Vec::new();
+            for name in value.split(':') {
+                if name.is_empty() || names.iter().any(|existing| existing == name) {
+                    bail!("-segment_order: empty or duplicate segment name in '{value}'");
+                }
+                names.push(name.to_owned());
+            }
+            state.macho.segment_order = names;
+        }
+        "-segalign" => {
+            let value = next(arg)?;
+            let alignment = hex_size(arg, value)?;
+            if !alignment.is_power_of_two() {
+                bail!("-segalign: alignment {value} is not a power of two");
+            }
+            state.macho.segalign = Some(alignment);
+        }
         // -segaddr <segment> <address>: place a segment at a fixed address,
         // as ld64 does for a kernel's __HIB and __TEXT.
         "-segaddr" => {

@@ -48,7 +48,7 @@ fn ignored_macho_options_report_their_operand_span_in_each_syntax() {
         };
     }
     check!(ld64.then_some(1); "-A", "-Y");
-    check!(Some(1); "-stack_addr", "-dtrace", "-segment_order", "-segalign", "-dot", "-read_only_relocs",
+    check!(Some(1); "-stack_addr", "-dtrace", "-dot", "-read_only_relocs",
            "-sect_diff_relocs", "-force_symbols_not_weak_list", "-force_symbols_weak_list", "-interposable_list");
     check!(Some(2); "-move_to_rw_segment", "-move_to_ro_segment", "-section_order", "-segaddr", "-seg_page_size",
            "-sectobjectsymbols");

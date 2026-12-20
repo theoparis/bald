@@ -236,6 +236,10 @@ pub struct MachoArgs {
     pub image_base: Option<u64>,
     /// `-segaddr <segment> <address>`: fix a segment's address.
     pub segaddr: Vec<(String, u64)>,
+    /// `-segment_order`: requested segment order.
+    pub segment_order: Vec<String>,
+    /// `-segalign`: output segment alignment.
+    pub segalign: Option<u64>,
     /// `-no_weak_imports`: a weak import is an error.
     pub no_weak_imports: bool,
     /// `-no_inits`: a static initializer is an error.

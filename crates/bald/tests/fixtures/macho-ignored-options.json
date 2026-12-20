@@ -70,11 +70,6 @@
     "joined": false
   },
   {
-    "option": "-segment_order",
-    "arity": 1,
-    "joined": false
-  },
-  {
     "option": "-warn_weak_exports",
     "arity": 0,
     "joined": false
@@ -117,11 +112,6 @@
   {
     "option": "-force_flat_namespace",
     "arity": 0,
-    "joined": false
-  },
-  {
-    "option": "-segalign",
-    "arity": 1,
     "joined": false
   },
   {

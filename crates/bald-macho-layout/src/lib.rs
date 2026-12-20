@@ -265,10 +265,32 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
             )
         })
         .collect();
-    data_groups.sort_by_key(|(n, _)| match segaddr(n) {
-        Some(addr) => (0u8, addr, 0u32),
-        None => (1, 0, seg_rank(n)),
-    });
+    if opts.header.segment_order.is_empty() {
+        data_groups.sort_by_key(|(n, _)| match segaddr(n) {
+            Some(addr) => (0u8, addr, 0u32),
+            None => (1, 0, seg_rank(n)),
+        });
+    } else {
+        let position = |name: &str| opts.header.segment_order.iter().position(|n| n == name);
+        if let Some(linkedit) = position("__LINKEDIT") {
+            for (name, _) in &data_groups {
+                if position(name).is_some_and(|index| index > linkedit) {
+                    anyhow::bail!("-segment_order places {name} after __LINKEDIT");
+                }
+            }
+            if position("__TEXT").is_some_and(|index| index > linkedit) {
+                anyhow::bail!("-segment_order places __TEXT after __LINKEDIT");
+            }
+        }
+        data_groups.sort_by_key(|(name, _)| (position(name).unwrap_or(usize::MAX), seg_rank(name)));
+        if let Some(text) = position("__TEXT") {
+            for (name, _) in &data_groups {
+                if position(name).is_some_and(|index| index < text) && segaddr(name).is_none() {
+                    anyhow::bail!("-segment_order: segment {name} before __TEXT requires -segaddr");
+                }
+            }
+        }
+    }
     let data_out: Vec<OutputSectionId> = data_groups.iter().flat_map(|(_, group)| group.iter().copied()).collect();
 
     let text_segment_size = segment_command_size(arch, text_out.len())?;
@@ -468,6 +490,18 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
                 "segment {name} placed at {seg_start:#x} overlaps the segment before it at {previous_start:#x}"
             );
         }
+        let seg_end = seg_start.checked_add(span).context("data-segment end exceeds u64")?;
+        if span != 0 && seg_start < text_end && seg_end > base {
+            anyhow::bail!("segment {name} overlaps __TEXT");
+        }
+        if !opts.header.segment_order.is_empty() {
+            let position = |n: &str| opts.header.segment_order.iter().position(|s| s == n);
+            if let (Some(segment), Some(text)) = (position(name), position("__TEXT")) {
+                if (segment < text && seg_end > base) || (segment > text && seg_start < text_end) {
+                    anyhow::bail!("-segment_order conflicts with the address of segment {name}");
+                }
+            }
+        }
         seg_spans.push((seg_start, span, filesz));
         // Lay the next segment after this one, but never below where the
         // cursor already was: a fixed segment below __TEXT leaves it at
@@ -625,6 +659,41 @@ mod tests {
             page: 0x4000,
             mode: OutputMode::StaticExecutable,
         }
+    }
+
+    #[test]
+    fn segment_order_interleaves_fixed_and_automatic_segments() {
+        let names: Vec<String> = ["__TEXT", "__A", "__B", "__C", "__LINKEDIT"]
+            .into_iter().map(String::from).collect();
+        let fixed = vec![("__B".to_string(), 0x1_0000_8000)];
+        let header = bald_macho_core::HeaderOptions {
+            segment_order: &names,
+            segaddrs: &fixed,
+            ..Default::default()
+        };
+        let mut sections = [text_section(1), text_section(1), text_section(1), text_section(1)];
+        for (section, name) in sections[1..].iter_mut().zip(["__C", "__B", "__A"]) {
+            section.segname = name.into();
+        }
+        let mut req = request(&mut sections, None);
+        req.options.header = &header;
+        let image = layout(req).unwrap();
+        assert_eq!(image.data_segs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["__A", "__B", "__C"]);
+        assert_eq!(image.data_segs[1].vmaddr, fixed[0].1);
+        assert_eq!(image.data_segs[2].vmaddr, fixed[0].1 + 0x4000);
+    }
+
+    #[test]
+    fn segment_order_rejects_conflicting_fixed_addresses() {
+        let names: Vec<String> = ["__TEXT", "__A", "__B"].into_iter().map(String::from).collect();
+        let fixed = vec![("__A".to_string(), 0x1_0000_8000), ("__B".to_string(), 0x1_0000_4000)];
+        let header = bald_macho_core::HeaderOptions { segment_order: &names, segaddrs: &fixed, ..Default::default() };
+        let mut sections = [text_section(1), text_section(1), text_section(1)];
+        sections[1].segname = "__A".into();
+        sections[2].segname = "__B".into();
+        let mut req = request(&mut sections, None);
+        req.options.header = &header;
+        assert!(layout(req).err().unwrap().to_string().contains("overlaps"));
     }
 
     #[test]

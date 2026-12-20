@@ -641,7 +641,7 @@ fn link_inner(
         &mut objects,
         dylibs.iter().flat_map(|d| d.exports.iter().map(Vec::as_slice)),
     )?;
-    let page = Arch::from_cputype(target_cputype).map_or(0x4000, Arch::page);
+    let page = macho_args.segalign.unwrap_or_else(|| Arch::from_cputype(target_cputype).map_or(0x4000, Arch::page));
     if let Some(size) = macho_args.stack_size {
         anyhow::ensure!(size % page == 0, "-stack_size must be a multiple of segment alignment");
         anyhow::ensure!(
@@ -776,6 +776,8 @@ fn link_inner(
             pagezero_size,
             image_base: ld64.image_base,
             segaddrs: &macho_args.segaddr,
+            segment_order: &macho_args.segment_order,
+            segalign: macho_args.segalign,
             source_version: macho_args.source_version,
             no_source_version: !macho_args
                 .source_version_command

@@ -60,8 +60,6 @@ pub fn ignored(arg: &str, ld64: bool) -> Option<usize> {
         | "-m"
         | "-X" => 0,
         "-dtrace"
-        | "-segment_order"
-        | "-segalign"
         | "-stack_addr"
         | "-read_only_relocs"
         | "-dot"
