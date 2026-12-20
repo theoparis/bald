@@ -168,6 +168,25 @@ fn unaligned_pagezero_sizes_round_down_to_the_page() {
     }
 }
 
+#[test]
+fn zero_pagezero_with_high_image_base_starts_with_text() {
+    let Some(t) = RetainedLinks::with_tools() else { return };
+    let obj = t.asm("arm64", ".text\n.globl _main\n_main: ret\n");
+    let flags = args([
+        "-arch", "arm64", "-platform_version", "macos", "11", "11",
+        "-static", "-e", "_main", "-pagezero_size", "0",
+        "-image_base", "0xfffffe0007004000",
+    ]);
+    let (output, path) = t.link(false, &[&obj], &flags, "high-image-base");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let image = Image::read(&path);
+    assert!(image.segment("__PAGEZERO").is_none());
+    assert_eq!(image.segment("__TEXT").unwrap().vmaddr, 0xfffffe0007004000);
+    let commands = image.commands(LC_SEGMENT_64);
+    let first = commands.first().unwrap();
+    assert_eq!(&first[8..14], b"__TEXT");
+}
+
 /// Negative `-headerpad` and `-pagezero_size` values are valid signed
 /// spellings but unsupported image extents: bald fails without a panic or
 /// an output, and a retained failure keeps the previous image, which the

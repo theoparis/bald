@@ -2,10 +2,10 @@ use bald_macho_core::{OutputKind, OutputMode, SectionExtent, checked_align_up, m
 
 #[test]
 fn output_mode_resolves_executable_dependencies_without_invalid_states() {
-    assert_eq!(OutputMode::resolve(OutputKind::Executable, false), OutputMode::StaticExecutable);
-    assert_eq!(OutputMode::resolve(OutputKind::Executable, true), OutputMode::DynamicExecutable);
-    assert_eq!(OutputMode::resolve(OutputKind::Dylib, false), OutputMode::Dylib);
-    assert_eq!(OutputMode::resolve(OutputKind::Bundle, false), OutputMode::Bundle);
+    assert_eq!(OutputMode::resolve(OutputKind::Executable, false, false), OutputMode::StaticExecutable);
+    assert_eq!(OutputMode::resolve(OutputKind::Executable, true, false), OutputMode::DynamicExecutable);
+    assert_eq!(OutputMode::resolve(OutputKind::Dylib, false, false), OutputMode::Dylib);
+    assert_eq!(OutputMode::resolve(OutputKind::Bundle, false, false), OutputMode::Bundle);
     for mode in [OutputMode::DynamicExecutable, OutputMode::Dylib, OutputMode::Bundle] {
         assert!(mode.has_dyld());
     }

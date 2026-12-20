@@ -379,7 +379,7 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
         );
     // arm64e's authenticated pointers exist only as chained fixups, which
     // replace LC_DYLD_INFO_ONLY with two linkedit_data_commands.
-    let chained = mode.dyld().filter(|_| arch.is_64() && (opts.chained_fixups || arm64e));
+    let chained = mode.dyld().filter(|_| !mode.is_kext() && arch.is_64() && (opts.chained_fixups || arm64e));
     // iOS and tvOS 12 dyld predates LC_DYLD_CHAINED_FIXUPS; ld64 gives such
     // arm64e images threaded binds, which bald does not write.
     if chained.is_some() && arm64e && matches!(opts.platform_version, (2 | 3 | 7 | 8, minos, _) if minos < 13 << 16) {
@@ -387,7 +387,12 @@ pub fn layout(request: LayoutRequest<'_>) -> Result<ImageLayout> {
     }
     let dyld_meta_size = if chained.is_some() { 2 * LINKEDIT_DATA_CMD_SIZE } else { DYLD_INFO_CMD_SIZE };
     let rpaths_sz = rpaths_size(opts.rpaths)?;
-    let page_zero_size = if opts.header.pagezero_size == Some(0) { 0 } else { segment_command_size(arch, 0)? };
+    // An explicit zero suppresses __PAGEZERO even with a nonzero image base.
+    let page_zero_size = if base == 0 || opts.header.pagezero_size == Some(0) {
+        0
+    } else {
+        segment_command_size(arch, 0)?
+    };
     let mode_command_sizes: &[u32] = if dylib {
         &[dyld_meta_size, load_dylibs_size, rpaths_sz, if bundle { 0 } else { id_dylib_size }]
     } else if dynamic_exe {

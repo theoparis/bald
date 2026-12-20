@@ -11610,6 +11610,8 @@ version = "4.0.0"
 dependencies = [
  "anyhow",
  "bald-macho-atoms",
+ "bald-macho-chain-encoding",
+ "bald-macho-core",
  "bald-macho-dyld",
  "bald-macho-dylib",
  "bald-macho-exports",

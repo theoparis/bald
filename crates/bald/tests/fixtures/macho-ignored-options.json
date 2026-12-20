@@ -330,11 +330,6 @@
     "joined": false
   },
   {
-    "option": "-threaded_starts_section",
-    "arity": 0,
-    "joined": false
-  },
-  {
     "option": "-verbose_optimization_hints",
     "arity": 0,
     "joined": false

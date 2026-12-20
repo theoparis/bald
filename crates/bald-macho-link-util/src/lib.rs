@@ -149,6 +149,8 @@ pub struct PointerInputs<'a> {
     /// `-no_pie`: the image loads where it was linked, so a pointer into it
     /// needs no rebase, wherever it is; binds and weak binds still apply.
     pub no_pie: bool,
+    /// Kernel loaders can fix pointers in segments that dyld treats as read-only.
+    pub allow_text_fixups: bool,
 }
 
 /// The pointers dyld fixes up at load time.
@@ -175,6 +177,7 @@ pub fn collect_pointers(par: &bald_par::Par, input: &PointerInputs<'_>) -> Resul
         text_vmsize,
         weak_defs,
         no_pie,
+        allow_text_fixups,
     } = input;
     let data_vmaddr = image_base + text_vmsize;
     // Each object's entries depend on it alone; keep object order.
@@ -269,7 +272,7 @@ pub fn collect_pointers(par: &bald_par::Par, input: &PointerInputs<'_>) -> Resul
                     // signed text pages cannot be written. ld64 turns PIE
                     // off instead, or refuses a dylib; as for movw/movt,
                     // `-no_pie` links it.
-                    if field_addr < data_vmaddr {
+                    if !allow_text_fixups && field_addr < data_vmaddr {
                         bail!(
                             "{}: pointer at {field_addr:#x} in read-only {},{} needs a \
                                  {fixup} (a text relocation)",
@@ -278,24 +281,36 @@ pub fn collect_pointers(par: &bald_par::Par, input: &PointerInputs<'_>) -> Resul
                             sec.sectname
                         );
                     }
-                    let Some((seg, segment)) = data_segment(data_segments, text_segment_index, field_addr) else {
-                        continue;
-                    };
-                    // dyld makes only SG_READ_ONLY segments writable while it
-                    // applies fixups; `-segprot` may map another read-only.
-                    if segment.initprot & bald_macho_types::VM_PROT_WRITE == 0
-                        && segment.flags & bald_macho_types::SG_READ_ONLY == 0
-                    {
+                    if allow_text_fixups && field_addr < image_base {
                         bail!(
-                            "{}: pointer at {field_addr:#x} in {},{} needs a {fixup}, but segment {} is \
-                                 not writable",
+                            "{}: pointer at {field_addr:#x} in {},{} precedes the first segment",
                             obj.name,
                             sec.segname,
-                            sec.sectname,
-                            segment.name
+                            sec.sectname
                         );
                     }
-                    let seg_base = segment.vmaddr;
+                    let (seg, seg_base) = if allow_text_fixups && field_addr < data_vmaddr {
+                        (text_segment_index, image_base)
+                    } else {
+                        let Some((seg, segment)) = data_segment(data_segments, text_segment_index, field_addr) else {
+                            continue;
+                        };
+                        // dyld makes only SG_READ_ONLY segments writable while it
+                        // applies fixups; `-segprot` may map another read-only.
+                        if segment.initprot & bald_macho_types::VM_PROT_WRITE == 0
+                            && segment.flags & bald_macho_types::SG_READ_ONLY == 0
+                        {
+                            bail!(
+                                "{}: pointer at {field_addr:#x} in {},{} needs a {fixup}, but segment {} is \
+                                     not writable",
+                                obj.name,
+                                sec.segname,
+                                sec.sectname,
+                                segment.name
+                            );
+                        }
+                        (seg, segment.vmaddr)
+                    };
                     if let Some((name, ord)) = bound {
                         // dyld overwrites the field, so the bind carries its implicit addend.
                         direct_binds.push(NamedBind {

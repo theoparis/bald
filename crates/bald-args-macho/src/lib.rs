@@ -76,6 +76,9 @@ pub struct MachoArgs {
     pub warn_unused_dylibs: bool,
     pub warn_duplicate_libraries: bool,
     pub bundle: bool,
+    /// `-kext`: a kernel extension (MH_KEXT_BUNDLE), which kmutil loads
+    /// into the kernel rather than dyld into a process.
+    pub kext: bool,
     /// ld64's `-static`, wherever it appears: a static executable.
     pub static_executable: bool,
     pub objc_load: bool,
@@ -114,6 +117,8 @@ pub struct MachoArgs {
     /// `-fixup_chains` / `-no_fixup_chains`, when given; otherwise the
     /// deployment target decides.
     pub fixup_chains: Option<bool>,
+    /// Emit firmware-style kernel rebase chains in __TEXT,__thread_starts.
+    pub threaded_starts_section: bool,
     pub preload: bool,
     /// The `-O<n>` level; ld64 deduplicates from 1.
     pub optimize: u8,
@@ -401,7 +406,10 @@ impl MachoArgs {
     }
 
     pub fn check_undefined_treatment(&self) -> anyhow::Result<()> {
-        if !self.flat_namespace
+        // A kext's imports resolve against the kernel when kmutil loads it,
+        // not against a dylib list, so it links by flat lookup as a bundle
+        // with -undefined dynamic_lookup does.
+        if !self.flat_namespace && !self.kext
             && let Some(treatment) = self.undefined.flat_only()
         {
             anyhow::bail!("'-undefined {treatment}' only valid with '-flat_namespace'");

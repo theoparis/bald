@@ -705,19 +705,100 @@ fn executable_without_dylibs_needs_static() {
     t.link_ok(&[&object], &["-arch", "arm64", "-static", "-e", "_main"]);
 }
 
-/// ld64 slides `-static -pie` through local relocations, which bald does not
-/// write: it refuses the pair rather than dropping `-pie`. The last of `-pie`
-/// and `-no_pie` counts.
+/// A static PIE must retain a local pointer rebase, in either the traditional
+/// local relocation table or the firmware chain consumed by XNU.
 #[test]
-fn static_pie_is_refused_rather_than_ignored() {
+fn static_pie_preserves_pointer_rebases() {
     let Some(t) = Md::with_tools_quiet() else { return };
-    let object = t.cc("main.c", "int main(void) { return 0; }");
-    for flags in [["-static", "-pie"], ["-pie", "-static"]] {
-        let (_, output) = t.link(&[&object], &["-arch", "arm64", "-e", "_main", flags[0], flags[1]]);
-        assert!(!output.status.success(), "{flags:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("static PIE"), "{flags:?}");
+    let object = t.cc("main.c", "int value; int *pointer = &value; int main(void) { return *pointer; }");
+    let flags = [
+        "-arch", "arm64", "-e", "_main", "-static", "-pie", "-pagezero_size", "0",
+        "-rename_section", "__TEXT", "__text", "__TEXT_EXEC", "__text",
+        "-rename_segment", "__DATA", "__KDATA",
+    ];
+    let ordinary = t.link_to_ok("static-pie", &[&object], &flags);
+    let bytes = std::fs::read(&ordinary).unwrap();
+    let dysymtab = load_commands(&bytes).into_iter().find(|command| command.cmd == 0xb).unwrap();
+    assert_ne!(Le::get_at::<u32>(&bytes, dysymtab.offset + 76), 0, "missing local relocation");
+
+    let threaded = t.link_to_ok("threaded-pie", &[&object], &[&flags[..], &["-threaded_starts_section"]].concat());
+    let bytes = std::fs::read(&threaded).unwrap();
+    let text = segments(&bytes).into_iter().find(|segment| segment.name == "__TEXT").unwrap();
+    let starts = section(&bytes, "__thread_starts").unwrap();
+    assert_eq!(starts.segment, "__TEXT");
+    assert_eq!(section(&bytes, "__text").unwrap().segment, "__TEXT_EXEC");
+    assert_eq!(section(&bytes, "__data").unwrap().segment, "__KDATA");
+    let start = starts.file_offset as usize;
+    assert_eq!(Le::get_at::<u32>(&bytes, start), 0);
+    let pointer = sym_addr(&threaded, "_pointer");
+    let target = sym_addr(&threaded, "_value");
+    let mut found = false;
+    for index in 1..starts.size as usize / 4 {
+        let offset = Le::get_at::<u32>(&bytes, start + index * 4);
+        if offset == u32::MAX { break; }
+        let mut address = text.vmaddr + u64::from(offset);
+        loop {
+            let word = u64::from_le_bytes(bald_test_support_macho::image::read_at_vmaddr(&bytes, address, 8).unwrap().try_into().unwrap());
+            if address == pointer {
+                let low = word & ((1u64 << 43) - 1);
+                let decoded = ((word & (0xff << 43)) << 13)
+                    | ((((low << 21) as i64 >> 21) as u64) & 0x00ff_ffff_ffff_ffff);
+                assert_eq!(decoded, target);
+                found = true;
+            }
+            let delta = (word >> 51) & 0x7ff;
+            if delta == 0 { break; }
+            address += delta * 4;
+        }
     }
-    t.link_ok(&[&object], &["-arch", "arm64", "-e", "_main", "-static", "-pie", "-no_pie"]);
+    assert!(found, "pointer not present in the threaded rebase chains");
+
+    let (_, explicit_incremental) = t.link(&[&object], &[&flags[..], &["--incremental"]].concat());
+    assert!(!explicit_incremental.status.success());
+    assert!(String::from_utf8_lossy(&explicit_incremental.stderr).contains("incremental Mach-O static PIE"));
+}
+
+#[test]
+fn threaded_starts_requires_static_pie() {
+    let Some(t) = Md::with_tools_quiet() else { return };
+    let object = t.cc("plain.c", "int main(void) { return 0; }");
+    let (_, result) = t.link(&[&object], &["-arch", "arm64", "-e", "_main", "-static", "-threaded_starts_section"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("requires -static -pie"));
+}
+
+#[test]
+fn static_threaded_pie_preserves_authenticated_pointer() {
+    let Some(t) = Md::with_tools_quiet() else { return };
+    let object = t.cc_for(
+        "arm64e-apple-macos13",
+        "kernel-auth.s",
+        ".text\n.globl _main, _target\n_main: ret\n_target: ret\n.data\n.p2align 3\n.globl _pointer\n_pointer: .quad _target\n",
+    );
+    // Some cross assemblers do not emit authentication for @AUTH. Set the
+    // documented relocation and signing payload explicitly.
+    let mut input = std::fs::read(&object).unwrap();
+    let data = section(&input, "__data").unwrap();
+    assert_eq!(data.nreloc, 1);
+    let reloc = data.reloff as usize + 4;
+    let info = Le::get_at::<u32>(&input, reloc);
+    input[reloc..reloc + 4].copy_from_slice(&((info & 0x0fff_ffff) | (11 << 28)).to_le_bytes());
+    let scheme = (0xbeefu64 << 32) | (1 << 48) | (2 << 49);
+    input[data.file_offset as usize..data.file_offset as usize + 8].copy_from_slice(&scheme.to_le_bytes());
+    std::fs::write(&object, input).unwrap();
+    let image = t.link_to_ok(
+        "authenticated-kernel",
+        &[&object],
+        &["-arch", "arm64e", "-e", "_main", "-static", "-pie", "-pagezero_size", "0", "-threaded_starts_section"],
+    );
+    let bytes = std::fs::read(&image).unwrap();
+    let base = segments(&bytes).into_iter().find(|segment| segment.name == "__TEXT").unwrap().vmaddr;
+    let pointer = sym_addr(&image, "_pointer");
+    let target = sym_addr(&image, "_target");
+    let word = u64::from_le_bytes(bald_test_support_macho::image::read_at_vmaddr(&bytes, pointer, 8).unwrap().try_into().unwrap());
+    assert_eq!(word >> 63, 1);
+    assert_eq!((word >> 32) & 0x7ffff, scheme >> 32);
+    assert_eq!(word & 0xffff_ffff, target - base);
 }
 
 /// Chained fixups from macOS 12 on arm64 and 13 on x86_64, as Apple `ld`
@@ -1844,6 +1925,88 @@ fn text_segaddr_applies_to_header_and_sections() {
     assert!(code.address >= text.vmaddr && code.address + code.size <= text.vmaddr + text.vmsize);
 }
 
+#[test]
+fn kext_relocations_preserve_local_slots_and_name_imports() {
+    let Some((t, _, object)) = stub_object(
+        "kext-fixups.c",
+        "int local = 7; int *local_pointer = &local; extern int imported(void); int call(void) { return imported(); }",
+    ) else { return };
+    let image = ld64_link_ok(
+        &t, "arm64", "kext-fixups", &[&object],
+        &["-kext", "-image_base", "0xfffffff007304000", "-undefined", "dynamic_lookup"],
+    );
+    let dysym = load_commands(&image).into_iter().find(|c| c.cmd == 0xb).unwrap().offset;
+    let ext = Le::get_at::<u32>(&image, dysym + 64) as usize;
+    let next = Le::get_at::<u32>(&image, dysym + 68) as usize;
+    let loc = Le::get_at::<u32>(&image, dysym + 72) as usize;
+    let nloc = Le::get_at::<u32>(&image, dysym + 76) as usize;
+    let symbols = symbol_table(&image);
+    let address = |name: &str| symbols.iter().find(|s| s.name == name).unwrap().n_value;
+    let base = segments(&image).iter().map(|s| s.vmaddr).min().unwrap();
+    let slot_address = address("_local_pointer");
+    let data = section(&image, "__data").unwrap();
+    let file = (slot_address - data.address + u64::from(data.file_offset)) as usize;
+    assert_eq!(Le::get_at::<u64>(&image, file), address("_local"));
+    assert!((0..nloc).any(|i| {
+        let at = loc + i * 8;
+        u64::from(Le::get_at::<u32>(&image, at)) + base == slot_address
+            && Le::get_at::<u32>(&image, at + 4) == 3 << 25
+    }));
+    assert!((0..next).any(|i| {
+        let word = Le::get_at::<u32>(&image, ext + i * 8 + 4);
+        word >> 24 == ((3 << 1) | (1 << 3))
+            && symbols[(word & 0xffffff) as usize].name == "_imported"
+    }));
+}
+
+#[test]
+fn kext_rejects_import_pointer_with_addend() {
+    let Some((t, _)) = stub_libsystem() else { return };
+    let object = t.cc_for(
+        "arm64-apple-macos11",
+        "kext-import-addend.s",
+        ".data\n.globl _slot\n_slot: .quad _imported + 8\n",
+    );
+    let error = ld64_link_err(
+        &t, &[&object],
+        &["-kext", "-image_base", "0xfffffff007304000", "-undefined", "dynamic_lookup"],
+    );
+    assert!(error.contains("unsupported authentication, addend, or weak binding"), "{error}");
+}
+
+#[test]
+fn kext_authenticated_local_pointer_keeps_schema_and_linked_target() {
+    let Some((t, _)) = stub_libsystem() else { return };
+    let object = t.cc_for(
+        "arm64e-apple-macos13",
+        "kext-auth.s",
+        ".text\n.globl _target\n_target: ret\n\
+         .data\n.p2align 3\n.globl _slot\n_slot: .quad _target\n",
+    );
+    let mut input = std::fs::read(&object).unwrap();
+    let data = section(&input, "__data").unwrap();
+    assert_eq!(data.nreloc, 1);
+    let relocation = data.reloff as usize;
+    let info = Le::get_at::<u32>(&input, relocation + 4);
+    input[relocation + 4..relocation + 8].copy_from_slice(&((info & 0x0fff_ffff) | (11 << 28)).to_le_bytes());
+    let scheme = (0xbeefu64 << 32) | (1 << 48) | (2 << 49);
+    input[data.file_offset as usize..data.file_offset as usize + 8].copy_from_slice(&scheme.to_le_bytes());
+    std::fs::write(&object, input).unwrap();
+    let image = ld64_link_ok(
+        &t, "arm64e", "kext-auth", &[&object],
+        &["-kext", "-image_base", "0xfffffff007304000"],
+    );
+    let symbols = symbol_table(&image);
+    let address = |name: &str| symbols.iter().find(|s| s.name == name).unwrap().n_value;
+    let data = section(&image, "__data").unwrap();
+    let file = (address("_slot") - data.address + u64::from(data.file_offset)) as usize;
+    assert_eq!(Le::get_at::<u64>(&image, file), (1 << 63) | scheme | (address("_target") & 0xffff_ffff));
+    let dysym = load_commands(&image).into_iter().find(|c| c.cmd == 0xb).unwrap().offset;
+    let loc = Le::get_at::<u32>(&image, dysym + 72) as usize;
+    let nloc = Le::get_at::<u32>(&image, dysym + 76) as usize;
+    let base = segments(&image).iter().map(|s| s.vmaddr).min().unwrap();
+    assert!((0..nloc).any(|i| u64::from(Le::get_at::<u32>(&image, loc + i * 8)) + base == address("_slot")));
+}
 /// `-image_base`/`-seg1addr` move a dylib with classic fixups, as ld64
 /// does: its segments, symbols and rebased pointers. ld64 ignores them,
 /// warning, for a PIE executable and with chained fixups.
@@ -1881,20 +2044,26 @@ fn image_base_moves_a_dylib_with_classic_fixups() {
 }
 
 /// A non-PIE x86-64 executable has classic fixups, so `-image_base` is not
-/// dropped as it is with chained ones: bald, which lays out no executable at
-/// a chosen address, refuses it instead of silently ignoring it.
+/// dropped as it is with chained ones: bald lays it out at the chosen base,
+/// with __PAGEZERO spanning up to it, as ld64 lays out a kernel image.
 #[test]
-fn image_base_on_a_non_pie_executable_is_refused() {
+fn image_base_moves_a_static_executable() {
     let Some(t) = Md::with_tools() else { return };
     let main =
         t.compile(&["clang", "-target", "x86_64-apple-macos11"], "nopie.s", ".globl _main\n_main:\n  ret\n", &[]);
     // From macOS 13 an x86-64 image has chained fixups by default; `-no_pie`
     // turns them off.
     let base = ["--no-fork", "-arch", "x86_64", "-platform_version", "macos", "13.0", "13.0"];
-    let (_, output) = t.link_to("nopie", &[&main], &[&base[..], &["-no_pie", "-image_base", "0x200000000"]].concat());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{stderr}");
-    assert!(stderr.contains("-image_base is not supported"), "{stderr}");
+    let image = ld64_link_ok(
+        &t,
+        "x86_64",
+        "nopie",
+        &[&main],
+        &[&base[..], &["-static", "-e", "_main", "-no_pie", "-image_base", "0x200000000"]].concat(),
+    );
+    let text = segments(&image).into_iter().find(|s| s.name == "__TEXT").unwrap();
+    assert_eq!(text.vmaddr, 0x2_0000_0000);
+    assert!(segments(&image).iter().any(|s| s.name == "__PAGEZERO"));
 }
 
 /// A common symbol without an alignment of its own is aligned to its size,

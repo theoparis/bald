@@ -38,6 +38,7 @@ impl NativeBackend for Backend {
                 options: args.macho,
                 undefined: &undefined,
                 incremental: args.elf.linking.incremental,
+                incremental_requested: args.elf.linking.incremental_requested,
                 // Both dylib passes share the stubs either one locates.
                 reexports: &Default::default(),
                 // ld64.lld ignores an empty name.

@@ -189,7 +189,7 @@ pub fn write_header_and_commands(
     let mut offset = header_size;
     write_segment_commands(out, &mut offset, header, segments, out_secs, text_out)?;
     write_dyld_commands(out, &mut offset, header, linkedit);
-    write_symbol_commands(out, &mut offset, linkedit, header.options.no_dysymtab);
+    write_symbol_commands(out, &mut offset, linkedit, header.options.no_dysymtab, header.mode.is_kext() || !header.mode.has_dyld());
     if let Some(address) = segments.init_routine {
         // dyld adds the image slide and runs this before source constructors.
         // Unlike a pointer section, this needs no writable page or rebase.
@@ -309,7 +309,7 @@ fn build_mach_header(
     let noundefs = if header.flat_namespace && linkedit.nundef > 0 { 0 } else { MH_NOUNDEFS };
 
     let (filetype, flags, ncmds) = match header.mode {
-        OutputMode::Dylib | OutputMode::Bundle => {
+        OutputMode::Dylib | OutputMode::Bundle | OutputMode::Kext => {
             let bundle = header.mode.is_bundle();
             // Only a flat-namespace image has undefined symbols in ld64's
             // sense: two-level imports each name the dylib to find them in.
@@ -323,7 +323,11 @@ fn build_mach_header(
                     0
                 };
             (
-                if bundle { MH_BUNDLE } else { MH_DYLIB },
+                match header.mode {
+                    OutputMode::Kext => bald_macho_types::MH_KEXT_BUNDLE,
+                    _ if bundle => MH_BUNDLE,
+                    _ => MH_DYLIB,
+                },
                 flags,
                 adjust(
                     13u32
@@ -346,7 +350,11 @@ fn build_mach_header(
                     .context("Mach-O load-command count exceeds u32")?,
             )?,
         ),
-        OutputMode::StaticExecutable => (MH_EXECUTE, MH_NOUNDEFS | tlv_flag, adjust(13)?),
+        OutputMode::StaticExecutable => (
+            MH_EXECUTE,
+            MH_NOUNDEFS | tlv_flag | if header.options.static_pie { MH_PIE } else { 0 },
+            adjust(13)?,
+        ),
     };
     let ncmds = ncmds
         .checked_add(u32::from(segments.init_routine.is_some()))
@@ -392,7 +400,7 @@ fn write_segment_commands(
             .map_or(default, |(_, max, init)| (*max, *init))
     };
     let page_zero_size = header.options.base_for(header.mode, header.arch);
-    if !header.mode.is_dylib_like() && page_zero_size > 0 {
+    if !header.mode.is_dylib_like() && page_zero_size > 0 && header.options.pagezero_size != Some(0) {
         let page_zero = SegmentCommand64 {
             cmd: LC_SEGMENT_64,
             cmdsize: 72,
@@ -481,10 +489,10 @@ fn write_dyld_commands(out: &mut [u8], offset: &mut usize, header: &CommandHeade
     let command = DyldInfoCommand {
         cmd: LC_DYLD_INFO_ONLY,
         cmdsize: DYLD_INFO_CMD_SIZE,
-        rebase_off: present(linkedit.rebase.offset, linkedit.rebase.size),
-        rebase_size: linkedit.rebase.size,
-        bind_off: present(linkedit.bind.offset, linkedit.bind.size),
-        bind_size: linkedit.bind.size,
+        rebase_off: if header.mode.is_kext() { 0 } else { present(linkedit.rebase.offset, linkedit.rebase.size) },
+        rebase_size: if header.mode.is_kext() { 0 } else { linkedit.rebase.size },
+        bind_off: if header.mode.is_kext() { 0 } else { present(linkedit.bind.offset, linkedit.bind.size) },
+        bind_size: if header.mode.is_kext() { 0 } else { linkedit.bind.size },
         weak_bind_off: present(linkedit.weak_bind.offset, linkedit.weak_bind.size),
         weak_bind_size: linkedit.weak_bind.size,
         lazy_bind_off: 0,
@@ -495,7 +503,7 @@ fn write_dyld_commands(out: &mut [u8], offset: &mut usize, header: &CommandHeade
     put(out, offset, bytemuck::bytes_of(&command));
 }
 
-fn write_symbol_commands(out: &mut [u8], offset: &mut usize, linkedit: &CommandLinkedit, no_dysymtab: bool) {
+fn write_symbol_commands(out: &mut [u8], offset: &mut usize, linkedit: &CommandLinkedit, no_dysymtab: bool, relocations: bool) {
     let symtab = SymtabCommand {
         cmd: LC_SYMTAB,
         cmdsize: SYMTAB_CMD_SIZE,
@@ -525,10 +533,10 @@ fn write_symbol_commands(out: &mut [u8], offset: &mut usize, linkedit: &CommandL
         nextrefsyms: 0,
         indirectsymoff: present(linkedit.indirect_off, linkedit.nindirect),
         nindirectsyms: linkedit.nindirect,
-        extreloff: 0,
-        nextrel: 0,
-        locreloff: 0,
-        nlocrel: 0,
+        extreloff: if relocations { present(linkedit.bind.offset, linkedit.bind.size) } else { 0 },
+        nextrel: if relocations { linkedit.bind.size / 8 } else { 0 },
+        locreloff: if relocations { present(linkedit.rebase.offset, linkedit.rebase.size) } else { 0 },
+        nlocrel: if relocations { linkedit.rebase.size / 8 } else { 0 },
     };
     put(out, offset, bytemuck::bytes_of(&dysymtab));
 }

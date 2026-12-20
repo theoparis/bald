@@ -55,6 +55,9 @@ pub struct DyldMode {
     /// `-no_pie`: the image loads where it was linked, so nothing is
     /// rebased; binds still apply.
     pub no_pie: bool,
+    pub static_pie: bool,
+    pub threaded_starts: bool,
+    pub pagezero_present: bool,
 }
 
 pub struct DyldInput<'a> {
@@ -69,6 +72,16 @@ pub struct DyldInput<'a> {
 pub enum FixupBlobs<C> {
     Classic { rebase: Vec<u8>, bind: Vec<u8>, weak_bind: Vec<u8> },
     Chained(C),
+    Kext(KextFixups),
+    Threaded(KextFixups),
+}
+
+/// Kext relocation sites are offsets from the first segment, with import
+/// names retained until the output symbol table assigns their indices.
+pub struct KextFixups {
+    pub base: u64,
+    pub locals: Vec<(u32, u64, Option<bald_macho_chain_encoding::Auth>)>,
+    pub externals: Vec<(u32, Vec<u8>)>,
 }
 
 pub struct DyldBlobs<C = Vec<u8>> {
@@ -89,6 +102,27 @@ impl DyldPlan<'_> {
         let fixups = match fixups {
             FixupBlobs::Classic { rebase, bind, weak_bind } => FixupBlobs::Classic { rebase, bind, weak_bind },
             FixupBlobs::Chained(input) => FixupBlobs::Chained(build_chained(par, output, input?)?),
+            FixupBlobs::Threaded(fixups) => FixupBlobs::Threaded(fixups),
+            FixupBlobs::Kext(fixups) => {
+                for &(_, file_offset, auth) in &fixups.locals {
+                    if let Some(auth) = auth {
+                        let at = usize::try_from(file_offset)?;
+                        let slot = output.get_mut(at..at.checked_add(8).context("kext slot offset overflow")?)
+                            .context("kext authenticated slot is outside the image")?;
+                        let target = u64::from_le_bytes(slot.try_into()?);
+                        if target >> 32 != fixups.base >> 32 {
+                            anyhow::bail!("kext authenticated pointer target {target:#x} is outside the image's 4 GiB region");
+                        }
+                        let value = bald_macho_chain_encoding::pack_arm64e(
+                            bald_macho_chain_encoding::PreparedFixupKind::Rebase { target: target & 0xffff_ffff },
+                            Some(auth),
+                            bald_macho_chain_encoding::Stride::END,
+                        ).map_err(anyhow::Error::msg)?;
+                        slot.copy_from_slice(&value.to_le_bytes());
+                    }
+                }
+                FixupBlobs::Kext(fixups)
+            }
         };
         Ok(DyldBlobs { fixups, binds_to_weak, function_starts, import_symbols, import_ordinals })
     }
@@ -122,9 +156,9 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
                 tlvp_addr,
                 personalities,
             },
-        mode: DyldMode { output: output_mode, arch, platform_version, no_pie },
+        mode: DyldMode { output: output_mode, arch, platform_version, no_pie, static_pie, threaded_starts, pagezero_present },
     } = input;
-    let chained = layout.chained.is_some();
+    let chained = layout.chained.is_some() && !output_mode.is_kext();
     let data_segments = &layout.data_segs;
     // libunwind authenticates a personality's slot on arm64e.
     let signed_slots = if layout.arm64e {
@@ -136,7 +170,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
         |address: u64| signed_slots.contains(&address).then_some(bald_macho_chain_encoding::Auth::FUNCTION_SLOT);
     let dylib = output_mode.is_dylib_like();
 
-    let text_segment = OutputSegmentId::from_usize_unchecked(if dylib || base == 0 { 0 } else { 1 });
+    let text_segment = OutputSegmentId::from_usize_unchecked(if dylib || !pagezero_present { 0 } else { 1 });
     // dyld makes only SG_READ_ONLY segments writable while it applies
     // fixups; `-segprot` may map another read-only.
     let segment_of = |address: u64| -> Result<(OutputSegmentId, u64)> {
@@ -177,7 +211,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
     let mut import_symbols: Vec<NameId> = Vec::new();
     let mut seen_imports: FxHashSet<NameId> = FxHashSet::default();
 
-    if output_mode.has_dyld() {
+    if output_mode.has_dyld() || static_pie {
         let DataPointers { mut rebases, mut weak_binds, direct_binds } = collect_pointers(
             par,
             &PointerInputs {
@@ -194,7 +228,8 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
                 image_base: base,
                 text_vmsize: layout.text_vmsize,
                 weak_defs,
-                no_pie,
+                no_pie: no_pie && !output_mode.is_kext() && !static_pie,
+                allow_text_fixups: output_mode.is_kext() || static_pie,
             },
         )?;
         // GOT and TLVP slots for coalescible definitions are weak-bound;
@@ -220,7 +255,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
         let slot_rebases = (tlvp_rebases.iter().map(|&(_, address)| address))
             .chain(local_got_rebases.iter().copied())
             .filter(|address| !weak_slots.contains_key(address))
-            .filter(|_| !no_pie);
+            .filter(|_| !no_pie || output_mode.is_kext() || static_pie);
         for slot_address in slot_rebases {
             let (segment, segment_base) = segment_of(slot_address)?;
             rebases.push(Rebase { seg: segment, seg_off: slot_address - segment_base, auth: slot_auth(slot_address) });
@@ -263,7 +298,12 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
                 auth: bind.auth,
             }));
         }
-        if chained {
+        if output_mode.is_kext() || static_pie {
+            if !weak_binds.is_empty() {
+                anyhow::bail!("kext weak-definition fixups are unsupported");
+            }
+            all_rebases = rebases;
+        } else if chained {
             all_rebases = rebases;
         } else {
             // Coalescing can keep this image's definition without rewriting
@@ -297,7 +337,9 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
                 bind.dylib_ordinal = DylibOrdinal::from_raw(i64::from(BIND_SPECIAL_DYLIB_WEAK_LOOKUP));
             }
         }
-        if chained {
+        if output_mode.is_kext() || static_pie {
+            all_binds = binds;
+        } else if chained {
             // A chained import with the weak-lookup ordinal is the analogue
             // of a weak-bind opcode.
             binds.extend(weak_binds.into_iter().map(|weak| Bind {
@@ -316,7 +358,43 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
         }
     }
 
-    let fixups = if chained {
+    let fixups = if output_mode.is_kext() || static_pie {
+        if !arch.is_64() {
+            anyhow::bail!("kext fixups require a 64-bit architecture");
+        }
+        let location = |seg: OutputSegmentId, offset: u64| -> Result<(u32, u64)> {
+            let (vm, file) = if seg == text_segment {
+                (base, 0)
+            } else {
+                segment_address(layout, text_segment, seg)
+            };
+            let address = vm.checked_add(offset).and_then(|v| v.checked_sub(base))
+                .context("kext relocation address overflows")?;
+            let address = i32::try_from(address).context("kext relocation offset exceeds i32")? as u32;
+            Ok((address, file.checked_add(offset).context("kext file offset overflows")?))
+        };
+        let mut locals = Vec::with_capacity(all_rebases.len());
+        for rebase in all_rebases {
+            if static_pie && !threaded_starts && rebase.auth.is_some() {
+                anyhow::bail!("authenticated local relocations need threaded starts in a static PIE");
+            }
+            let (address, file) = location(rebase.seg, rebase.seg_off)?;
+            locals.push((address, file, rebase.auth));
+        }
+        let mut externals = Vec::with_capacity(all_binds.len());
+        for bind in all_binds {
+            if static_pie {
+                anyhow::bail!("static PIE external relocations are unsupported");
+            }
+            if bind.auth.is_some() || bind.addend != 0 || bind.weak {
+                anyhow::bail!("kext imported pointer requires unsupported authentication, addend, or weak binding");
+            }
+            let (address, _) = location(bind.seg, bind.seg_off)?;
+            externals.push((address, bind.name));
+        }
+        let fixups = KextFixups { base, locals, externals };
+        if static_pie && threaded_starts { FixupBlobs::Threaded(fixups) } else { FixupBlobs::Kext(fixups) }
+    } else if chained {
         FixupBlobs::Chained(plan_chained(par, all_binds, all_rebases, layout, text_segment, base).map(|planned| {
             ChainedInput {
                 planned,

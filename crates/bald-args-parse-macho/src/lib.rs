@@ -68,7 +68,17 @@ pub fn handle<'arg, I: Iterator<Item = &'arg str>>(arg: &str, argv: &mut I, mut 
             });
             state.common.mode.set_macho_output(arg != "-execute");
             state.macho.bundle = arg == "-bundle";
+            state.macho.kext = false;
             state.macho.static_executable &= arg == "-execute";
+        }
+        // A kext loads into the kernel (kmutil), not a process: laid out
+        // like a bundle, its filetype is MH_KEXT_BUNDLE.
+        "-kext" => {
+            state.macho.kext = true;
+            state.macho.bundle = true;
+            state.macho.output_option = Some("-kext");
+            state.common.mode.set_macho_output(true);
+            state.macho.static_executable = false;
         }
         "-install_name" | "--install_name" | "-dylib_install_name" | "-dylinker_install_name" => {
             state.common.args.soname = Some(next(arg)?.to_string())
@@ -294,6 +304,7 @@ pub fn handle<'arg, I: Iterator<Item = &'arg str>>(arg: &str, argv: &mut I, mut 
         "-order_file" => state.common.orders.macho_order(next(arg)?),
         "-no_fixup_chains" => state.macho.fixup_chains = Some(false),
         "-fixup_chains" => state.macho.fixup_chains = Some(true),
+        "-threaded_starts_section" => state.macho.threaded_starts_section = true,
         "-ignore_optimization_hints" => state.macho.ignore_optimization_hints = true,
         "-rpath" | "--rpath" => state.common.args.rpath.push(next(arg)?.to_string()),
         // One name at a time, the same lists as the `_list` files.

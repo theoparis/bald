@@ -113,6 +113,7 @@ pub fn macho_option(arg: &str) -> bool {
             | "-dynamic"
             | "-dylib"
             | "-bundle"
+            | "-kext"
             | "-dead_strip"
             | "-all_load"
             | "-search_paths_first"
