@@ -213,6 +213,7 @@ pub fn finish(par: &bald_par::Par, input: FinishInput<'_>) -> Result<EmitOutput>
                                 platform_version: link.options.commands.platform_version,
                                 arch: config.arch,
                                 no_pie: link.options.commands.header.no_pie,
+                                static_pie: link.options.commands.header.static_pie,
                             },
                         },
                     )

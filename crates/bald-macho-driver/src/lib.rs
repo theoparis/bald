@@ -85,14 +85,6 @@ fn validate_output_options(request: &LinkRequest<'_, '_>) -> bald_error_core::Re
     if let Some(message) = conflict {
         return Err(bald_error::message(ErrorKind::InvalidInvocation, message));
     }
-    // ld64 slides a static PIE through local relocations, which bald does
-    // not write; refuse rather than drop -pie and write a fixed image.
-    if static_output && args.pie {
-        return Err(bald_error::message(
-            ErrorKind::UnsupportedFeature,
-            "-pie with -static is not supported by bald: a static PIE needs local relocations",
-        ));
-    }
     if relocatable {
         if common.map_file.is_some() {
             return Err(bald_error::message(ErrorKind::UnsupportedFeature, "-map is not supported with Mach-O -r"));
@@ -113,8 +105,9 @@ fn link_inner(
     timer: &mut Timer,
 ) -> Result<()> {
     let LinkRequest { load: load_request, output_transaction, force_common, widen_pool } = request;
-    let LoadRequest { common, entry, incremental, options: macho_args, undefined, reexports, print_symbol_order } =
-        load_request;
+    let LoadRequest {
+        common, entry, incremental, incremental_requested, options: macho_args, undefined, reexports, print_symbol_order,
+    } = load_request;
     let inputs = common.inputs.as_slice();
     let output = common.output.as_path();
     let output_name = common.output_name.as_path();
@@ -132,6 +125,12 @@ fn link_inner(
     let rpaths = &bald_macho_driver_ld64::rpaths(diagnostics, macho_args, &common.rpath)[..];
     let executable = kind == OutputKind::Executable;
     let static_output = static_executable && executable;
+    anyhow::ensure!(
+        !(static_output && macho_args.pie && incremental && incremental_requested),
+        "incremental Mach-O static PIE fixups are unsupported"
+    );
+    // Auto-incremental patching cannot preserve static PIE rebase chains.
+    let incremental = incremental && !(static_output && macho_args.pie);
     // LLD's LTO options are checked whether or not an input is bitcode.
     let lto = bald_macho_driver_lto::settings::settings(macho_args)?.adapter;
     let (index_only, emit_llvm) = (lto.index_only.enabled(), lto.emit_llvm);
@@ -169,6 +168,7 @@ fn link_inner(
     };
     // Null-link proofs cover the image, not LTO side files or full-link diagnostics.
     if paused.is_none()
+        && !(static_output && macho_args.pie)
         && bald_env::macho_zero_ar_date()
         && macho_args.object_path_lto.is_none()
         && !index_only
@@ -780,9 +780,10 @@ fn link_inner(
                 .source_version_command
                 .unwrap_or_else(|| bald_macho_core::source_version_by_default(macho_args.platform.version)),
             no_version_command: static_output && !macho_args.version_load_command,
-            no_dysymtab: static_output,
+            no_dysymtab: static_output && !macho_args.pie,
             incremental,
             no_pie: ld64.no_pie,
+            static_pie: static_output && macho_args.pie,
             init_offsets: macho_args.init_offsets,
             no_data_in_code: macho_args.no_data_in_code.unwrap_or(static_output),
             string_commands: ld64.string_commands,

@@ -339,6 +339,8 @@ pub struct HeaderOptions<'a> {
     pub incremental: bool,
     /// `-no_pie` for x86-64: no MH_PIE, and so no rebases.
     pub no_pie: bool,
+    /// Static executable with loader-applied rebases.
+    pub static_pie: bool,
     /// Initializer tables contain header-relative 32-bit offsets.
     pub init_offsets: bool,
     /// `-no_data_in_code_info`: no LC_DATA_IN_CODE.

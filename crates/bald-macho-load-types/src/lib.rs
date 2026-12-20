@@ -197,6 +197,8 @@ pub struct LoadRequest<'view, 'arg> {
     pub entry: &'view str,
     /// Record original IR resolution facts only for incremental output.
     pub incremental: bool,
+    /// Whether incremental linking was explicitly requested.
+    pub incremental_requested: bool,
     pub options: &'view MachoArgs,
     /// `-u`: names to resolve, from archives if need be.
     pub undefined: &'view [String],

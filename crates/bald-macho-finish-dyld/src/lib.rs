@@ -55,6 +55,7 @@ pub struct DyldMode {
     /// `-no_pie`: the image loads where it was linked, so nothing is
     /// rebased; binds still apply.
     pub no_pie: bool,
+    pub static_pie: bool,
 }
 
 pub struct DyldInput<'a> {
@@ -151,7 +152,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
                 tlvp_addr,
                 personalities,
             },
-        mode: DyldMode { output: output_mode, arch, platform_version, no_pie },
+        mode: DyldMode { output: output_mode, arch, platform_version, no_pie, static_pie },
     } = input;
     let chained = layout.chained.is_some() && !output_mode.is_kext();
     let data_segments = &layout.data_segs;
@@ -206,7 +207,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
     let mut import_symbols: Vec<NameId> = Vec::new();
     let mut seen_imports: FxHashSet<NameId> = FxHashSet::default();
 
-    if output_mode.has_dyld() {
+    if output_mode.has_dyld() || static_pie {
         let DataPointers { mut rebases, mut weak_binds, direct_binds } = collect_pointers(
             par,
             &PointerInputs {
@@ -223,8 +224,8 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
                 image_base: base,
                 text_vmsize: layout.text_vmsize,
                 weak_defs,
-                no_pie: no_pie && !output_mode.is_kext(),
-                allow_text_fixups: output_mode.is_kext(),
+                no_pie: no_pie && !output_mode.is_kext() && !static_pie,
+                allow_text_fixups: output_mode.is_kext() || static_pie,
             },
         )?;
         // GOT and TLVP slots for coalescible definitions are weak-bound;
@@ -250,7 +251,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
         let slot_rebases = (tlvp_rebases.iter().map(|&(_, address)| address))
             .chain(local_got_rebases.iter().copied())
             .filter(|address| !weak_slots.contains_key(address))
-            .filter(|_| !no_pie || output_mode.is_kext());
+            .filter(|_| !no_pie || output_mode.is_kext() || static_pie);
         for slot_address in slot_rebases {
             let (segment, segment_base) = segment_of(slot_address)?;
             rebases.push(Rebase { seg: segment, seg_off: slot_address - segment_base, auth: slot_auth(slot_address) });
@@ -293,7 +294,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
                 auth: bind.auth,
             }));
         }
-        if output_mode.is_kext() {
+        if output_mode.is_kext() || static_pie {
             if !weak_binds.is_empty() {
                 anyhow::bail!("kext weak-definition fixups are unsupported");
             }
@@ -332,7 +333,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
                 bind.dylib_ordinal = DylibOrdinal::from_raw(i64::from(BIND_SPECIAL_DYLIB_WEAK_LOOKUP));
             }
         }
-        if output_mode.is_kext() {
+        if output_mode.is_kext() || static_pie {
             all_binds = binds;
         } else if chained {
             // A chained import with the weak-lookup ordinal is the analogue
@@ -353,7 +354,7 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
         }
     }
 
-    let fixups = if output_mode.is_kext() {
+    let fixups = if output_mode.is_kext() || static_pie {
         if !arch.is_64() {
             anyhow::bail!("kext fixups require a 64-bit architecture");
         }
@@ -370,11 +371,17 @@ pub fn plan<'a>(par: &bald_par::Par, input: DyldInput<'a>) -> Result<DyldPlan<'a
         };
         let mut locals = Vec::with_capacity(all_rebases.len());
         for rebase in all_rebases {
+            if static_pie && rebase.auth.is_some() {
+                anyhow::bail!("authenticated local relocations need threaded starts in a static PIE");
+            }
             let (address, file) = location(rebase.seg, rebase.seg_off)?;
             locals.push((address, file, rebase.auth));
         }
         let mut externals = Vec::with_capacity(all_binds.len());
         for bind in all_binds {
+            if static_pie {
+                anyhow::bail!("static PIE external relocations are unsupported");
+            }
             if bind.auth.is_some() || bind.addend != 0 || bind.weak {
                 anyhow::bail!("kext imported pointer requires unsupported authentication, addend, or weak binding");
             }

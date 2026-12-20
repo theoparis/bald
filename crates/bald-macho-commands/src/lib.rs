@@ -189,7 +189,7 @@ pub fn write_header_and_commands(
     let mut offset = header_size;
     write_segment_commands(out, &mut offset, header, segments, out_secs, text_out)?;
     write_dyld_commands(out, &mut offset, header, linkedit);
-    write_symbol_commands(out, &mut offset, linkedit, header.options.no_dysymtab, header.mode.is_kext());
+    write_symbol_commands(out, &mut offset, linkedit, header.options.no_dysymtab, header.mode.is_kext() || !header.mode.has_dyld());
     if let Some(address) = segments.init_routine {
         // dyld adds the image slide and runs this before source constructors.
         // Unlike a pointer section, this needs no writable page or rebase.
@@ -350,7 +350,11 @@ fn build_mach_header(
                     .context("Mach-O load-command count exceeds u32")?,
             )?,
         ),
-        OutputMode::StaticExecutable => (MH_EXECUTE, MH_NOUNDEFS | tlv_flag, adjust(13)?),
+        OutputMode::StaticExecutable => (
+            MH_EXECUTE,
+            MH_NOUNDEFS | tlv_flag | if header.options.static_pie { MH_PIE } else { 0 },
+            adjust(13)?,
+        ),
     };
     let ncmds = ncmds
         .checked_add(u32::from(segments.init_routine.is_some()))

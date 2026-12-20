@@ -705,19 +705,25 @@ fn executable_without_dylibs_needs_static() {
     t.link_ok(&[&object], &["-arch", "arm64", "-static", "-e", "_main"]);
 }
 
-/// ld64 slides `-static -pie` through local relocations, which bald does not
-/// write: it refuses the pair rather than dropping `-pie`. The last of `-pie`
-/// and `-no_pie` counts.
+/// A static PIE retains local pointer rebases in the traditional local
+/// relocation table.
 #[test]
-fn static_pie_is_refused_rather_than_ignored() {
+fn static_pie_preserves_pointer_rebases() {
     let Some(t) = Md::with_tools_quiet() else { return };
-    let object = t.cc("main.c", "int main(void) { return 0; }");
-    for flags in [["-static", "-pie"], ["-pie", "-static"]] {
-        let (_, output) = t.link(&[&object], &["-arch", "arm64", "-e", "_main", flags[0], flags[1]]);
-        assert!(!output.status.success(), "{flags:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("static PIE"), "{flags:?}");
-    }
-    t.link_ok(&[&object], &["-arch", "arm64", "-e", "_main", "-static", "-pie", "-no_pie"]);
+    let object = t.cc("main.c", "int value; int *pointer = &value; int main(void) { return *pointer; }");
+    let flags = [
+        "-arch", "arm64", "-e", "_main", "-static", "-pie", "-pagezero_size", "0",
+        "-rename_section", "__TEXT", "__text", "__TEXT_EXEC", "__text",
+        "-rename_segment", "__DATA", "__KDATA",
+    ];
+    let ordinary = t.link_to_ok("static-pie", &[&object], &flags);
+    let bytes = std::fs::read(&ordinary).unwrap();
+    let dysymtab = load_commands(&bytes).into_iter().find(|command| command.cmd == 0xb).unwrap();
+    assert_ne!(Le::get_at::<u32>(&bytes, dysymtab.offset + 76), 0, "missing local relocation");
+
+    let (_, explicit_incremental) = t.link(&[&object], &[&flags[..], &["--incremental"]].concat());
+    assert!(!explicit_incremental.status.success());
+    assert!(String::from_utf8_lossy(&explicit_incremental.stderr).contains("incremental Mach-O static PIE"));
 }
 
 /// Chained fixups from macOS 12 on arm64 and 13 on x86_64, as Apple `ld`
