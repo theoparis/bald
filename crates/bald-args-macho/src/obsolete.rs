@@ -45,7 +45,6 @@ pub fn ignored(arg: &str, ld64: bool) -> Option<usize> {
         | "-force_symbol_not_weak"
         | "-force_symbols_coalesce_list"
         | "-force_symbol_weak"
-        | "-kext"
         | "-kext_objects_dir"
         | "-no_kext_objects"
         | "-kexts_use_stubs"

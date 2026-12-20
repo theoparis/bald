@@ -84,13 +84,16 @@ pub fn prepare<'link>(
         dylibs.len(),
     )?;
     let arch = validate_architecture(objects.iter().map(|object| (object.name.as_str(), object.cputype)))?;
-    let mode = OutputMode::resolve(opts.kind, !dylibs.is_empty() && !args.static_executable);
+    let mode = OutputMode::resolve(opts.kind, !dylibs.is_empty() && !args.static_executable, args.kext);
     // As Apple ld: without libSystem an executable is static, which macOS
     // runs only when that is what was asked for.
     if matches!(mode, OutputMode::StaticExecutable) && !args.static_executable {
         anyhow::bail!("an executable must link with libSystem (-lSystem); pass -static for a static executable");
     }
     let dylib = mode.is_dylib_like();
+    // kmutil resolves a kext's imports against the kernel, so a name nothing
+    // defines is bound by flat lookup, as with -undefined dynamic_lookup.
+    let undefined_dynamic = args.undefined.dynamic() || args.kext;
     let base = opts.header.base_for(mode, arch);
 
     // Interning reads only names, and atom splitting rewrites only sections
@@ -325,12 +328,12 @@ pub fn prepare<'link>(
         // to stay undefined.
         if let std::collections::hash_map::Entry::Vacant(slot) = dylib_plan.import_ordinal.entry(target) {
             if bald_macho_names::unreported_undefined(name) {
-                if args.undefined.dynamic() {
+                if undefined_dynamic {
                     slot.insert(DylibOrdinal::from_raw(i64::from(bald_macho_types::BIND_SPECIAL_DYLIB_FLAT_LOOKUP)));
                 }
                 continue;
             }
-            if !args.undefined.dynamic() {
+            if !undefined_dynamic {
                 let name = String::from_utf8_lossy(name);
                 return Err(resolution(format!("undefined symbol {name}, referenced from {source}")));
             }
@@ -355,7 +358,7 @@ pub fn prepare<'link>(
                     || dylib_plan.import_ordinal.contains_key(&id)
                     || import_aliases.contains_key(&id)
             }) {
-                if !args.undefined.dynamic() {
+                if !undefined_dynamic {
                     let name = bald_macho_names::diagnostic_symbol(name.as_bytes(), args.demangle);
                     return Err(resolution(format!(
                         "undefined symbol {name}, referenced from -exported_symbol(s_list)"
@@ -386,7 +389,7 @@ pub fn prepare<'link>(
         names,
         object_names,
         import_ordinal: dylib_plan.import_ordinal,
-        flat_ok: args.undefined.dynamic(),
+        flat_ok: undefined_dynamic,
         objects,
         dylibs: dylib_plan.dylibs,
         folds,

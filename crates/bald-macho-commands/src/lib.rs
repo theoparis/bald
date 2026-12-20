@@ -309,7 +309,7 @@ fn build_mach_header(
     let noundefs = if header.flat_namespace && linkedit.nundef > 0 { 0 } else { MH_NOUNDEFS };
 
     let (filetype, flags, ncmds) = match header.mode {
-        OutputMode::Dylib | OutputMode::Bundle => {
+        OutputMode::Dylib | OutputMode::Bundle | OutputMode::Kext => {
             let bundle = header.mode.is_bundle();
             // Only a flat-namespace image has undefined symbols in ld64's
             // sense: two-level imports each name the dylib to find them in.
@@ -323,7 +323,11 @@ fn build_mach_header(
                     0
                 };
             (
-                if bundle { MH_BUNDLE } else { MH_DYLIB },
+                match header.mode {
+                    OutputMode::Kext => bald_macho_types::MH_KEXT_BUNDLE,
+                    _ if bundle => MH_BUNDLE,
+                    _ => MH_DYLIB,
+                },
                 flags,
                 adjust(
                     13u32

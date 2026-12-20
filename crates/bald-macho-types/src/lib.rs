@@ -46,6 +46,10 @@ pub const MH_DYLIB_STUB: u32 = 0x9;
 /// install name and nothing records a dependency on it. Python extension
 /// modules and most macOS plugins are built this way (`-bundle`).
 pub const MH_BUNDLE: u32 = 0x8;
+/// A kernel extension: a bundle loadable into the kernel by kmutil, which
+/// reads its external relocations against the kernel's symbols rather than
+/// dyld binding fixups in a process.
+pub const MH_KEXT_BUNDLE: u32 = 0xb;
 
 pub const MH_NOUNDEFS: u32 = 0x1;
 pub const MH_DYLDLINK: u32 = 0x4;

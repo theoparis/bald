@@ -168,6 +168,10 @@ pub enum OutputMode {
     DynamicExecutable,
     Dylib,
     Bundle,
+    /// A kernel extension (MH_KEXT_BUNDLE): laid out like a bundle, but
+    /// loaded into the kernel, which reads its relocations rather than
+    /// dyld applying fixups.
+    Kext,
 }
 impl OutputKind {
     pub fn from_flags(shared: bool, bundle: bool) -> Self {
@@ -199,26 +203,32 @@ impl OutputMode {
         match self {
             Self::StaticExecutable | Self::DynamicExecutable => OutputKind::Executable,
             Self::Dylib => OutputKind::Dylib,
-            Self::Bundle => OutputKind::Bundle,
+            Self::Bundle | Self::Kext => OutputKind::Bundle,
         }
         .header_symbol()
     }
     #[inline]
-    pub const fn resolve(kind: OutputKind, has_dependencies: bool) -> Self {
+    /// `kext` is `-kext`, which makes the image MH_KEXT_BUNDLE.
+    pub const fn resolve(kind: OutputKind, has_dependencies: bool, kext: bool) -> Self {
         match kind {
             OutputKind::Executable if has_dependencies => Self::DynamicExecutable,
             OutputKind::Executable => Self::StaticExecutable,
             OutputKind::Dylib => Self::Dylib,
+            OutputKind::Bundle if kext => Self::Kext,
             OutputKind::Bundle => Self::Bundle,
         }
     }
     #[inline]
     pub const fn is_dylib_like(self) -> bool {
-        matches!(self, Self::Dylib | Self::Bundle)
+        matches!(self, Self::Dylib | Self::Bundle | Self::Kext)
     }
     #[inline]
     pub const fn is_bundle(self) -> bool {
-        matches!(self, Self::Bundle)
+        matches!(self, Self::Bundle | Self::Kext)
+    }
+    #[inline]
+    pub const fn is_kext(self) -> bool {
+        matches!(self, Self::Kext)
     }
     #[inline]
     pub const fn is_dynamic_executable(self) -> bool {
